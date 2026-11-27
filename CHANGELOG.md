@@ -2,6 +2,13 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [1.3.2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.1...v1.3.2) (2026-11-27)
+
+### :repeat: Chores
+
+* **deps:** update dependency nyholm/psr7 to ^1.8.3 ([ccf7ef2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/ccf7ef241fc9e3370df9d00978bd4030aa21e9f4))
+* **deps:** update lefthook hook images ([fd23978](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/fd23978b619f03e74cca9e8f5c646e0102a00286))
+
 ## [1.3.1](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.0...v1.3.1) (2026-11-20)
 
 ### :memo: Documentation
