@@ -2,6 +2,13 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [1.3.3](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.2...v1.3.3) (2026-11-30)
+
+### :repeat: Chores
+
+* **deps:** update dependency infection/infection to ^0.35.14 ([95d909a](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/95d909a86688fd58279266d062e339c5ccdadf13))
+* **deps:** update lefthook hook images ([46ba924](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/46ba9246398264076b62255cc2ba3ead0f039b30))
+
 ## [1.3.2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.1...v1.3.2) (2026-11-27)
 
 ### :repeat: Chores
