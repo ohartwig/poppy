@@ -53,7 +53,26 @@ final class JwkTest extends TestCase
         yield 'ES256' => [KeyPair::ec('P-256'), Algorithm::ES256];
         yield 'ES384' => [KeyPair::ec('P-384'), Algorithm::ES384];
         yield 'RS256' => [KeyPair::rsa(), Algorithm::RS256];
+        yield 'PS384' => [KeyPair::pss(), Algorithm::PS384];
+        yield 'PS384 with a 4096-bit key' => [KeyPair::rsa(4096, 'PS384'), Algorithm::PS384];
         yield 'EdDSA' => [KeyPair::ed25519(), Algorithm::EdDSA];
+    }
+
+    public function testPs384AndRs256AreNotInterchangeable(): void
+    {
+        $pss = Jws::parse(KeyPair::pss()->sign(['a' => 1]));
+        $pkcs1 = KeyPair::rsa();
+        $rs256 = Jws::parse($pkcs1->sign(['a' => 1]));
+        $pssKey = Jwk::fromArray(KeyPair::pss()->publicJwk);
+        $rsaKey = Jwk::fromArray($pkcs1->publicJwk);
+
+        self::assertTrue($rsaKey->supports(Algorithm::PS384));
+        self::assertFalse($rsaKey->verify(Algorithm::PS384, $rs256->signingInput, $rs256->signature), 'a PKCS#1 v1.5 signature is no PSS signature');
+        self::assertFalse($pssKey->verify(Algorithm::PS384, $pss->signingInput, $pss->signature), 'another key');
+        self::assertFalse($rsaKey->verify(Algorithm::PS384, $rs256->signingInput, ''), 'an empty signature');
+        self::assertFalse(Jwk::fromArray(KeyPair::ec()->publicJwk)->verify(Algorithm::PS384, $pss->signingInput, $pss->signature));
+        self::assertTrue(Jwk::fromArray(['alg' => 'PS384'] + $pkcs1->publicJwk)->supports(Algorithm::PS384));
+        self::assertFalse(Jwk::fromArray(['alg' => 'PS384'] + $pkcs1->publicJwk)->supports(Algorithm::RS256));
     }
 
     #[DataProvider('generatedKeys')]
@@ -88,6 +107,7 @@ final class JwkTest extends TestCase
         yield 'short coordinate' => [['x' => 'AAAA'] + $ec];
         yield 'point not on curve' => [['y' => 'x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0', 'x' => 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'] + $ec];
         yield 'RSA under 2048 bits' => [KeyPair::rsa(1024)->publicJwk];
+        yield 'RSA over 4096 bits' => [KeyPair::rsa(4104)->publicJwk];
         yield 'alg not matching' => [$ec + ['alg' => 'RS256']];
         yield 'padded base64' => [['x' => $ec['x'] . '='] + $ec];
         yield 'key_ops without verify' => [$ec + ['key_ops' => ['sign']]];

@@ -17,7 +17,7 @@ use Koh\Poppy\Server\Storage\PoppyStorage;
 use Psr\Clock\ClockInterface;
 
 /**
- * The page side of Device Sign-In (RFC 8628 §3.3, Poppy 0.2 4.6).
+ * The page side of Device Sign-In (RFC 8628 §3.3, Poppy 1.0 4.3).
  *
  * The User enters, or arrives with, a user code, signs in, sees which
  * Personal Agent asks for which scopes, and approves or declines. find() is

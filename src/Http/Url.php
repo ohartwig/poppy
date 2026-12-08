@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Koh\Poppy\Http;
 
 /**
- * URL rules the protocol applies everywhere (Poppy 0.2, section 3).
+ * URL rules the protocol applies everywhere (Poppy 1.0, section 3).
  *
  * Every URL a Company publishes or accepts from a Personal Agent must be HTTPS.
  * Hosts are compared ignoring case and nothing else: no IDN folding, no
@@ -61,6 +61,26 @@ final class Url
 
         return preg_match('/^(\d+|0x[0-9a-f]*)$/Di', $lastLabel) !== 1
             || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+    }
+
+    /**
+     * A loopback redirect URI (RFC 8252 §7.3) without its port, for matching
+     * one registered with another port: `http`, the IP literal 127.0.0.1 or
+     * [::1] — not `localhost`, which RFC 8252 §8.3 advises against — and no
+     * user info or fragment. Null for anything else.
+     */
+    public static function loopbackWithoutPort(string $url): ?string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || strtolower($parts['scheme'] ?? '') !== 'http' || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+            return null;
+        }
+        $host = $parts['host'] ?? '';
+        if (!in_array($host, ['127.0.0.1', '[::1]'], true) || preg_match('/[\s\x00-\x1f\x7f]/', $url) === 1) {
+            return null;
+        }
+
+        return 'http://' . $host . ($parts['path'] ?? '') . (isset($parts['query']) ? '?' . $parts['query'] : '');
     }
 
     /** True when $url's host is $domain or a subdomain of it. */

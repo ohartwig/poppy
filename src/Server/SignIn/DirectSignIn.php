@@ -21,12 +21,19 @@ use Koh\Poppy\Server\Storage\PoppyStorage;
 use Psr\Clock\ClockInterface;
 
 /**
- * Direct Sign-In: the authorization code flow with PKCE (Poppy 0.2, 4.5).
+ * Direct Sign-In: the authorization code flow with PKCE (Poppy 1.0, 4.2).
  *
  * The integration owns the pages — the User signs in however the shop or site
  * allows and then sees the consent page — and calls this class at the two
  * ends: validate() when the request arrives, approve() or deny() when the User
  * has decided. Opening the URL never approves anything by itself.
+ *
+ * The consent page lists every scope requested, every time, including ones
+ * the account granted this `client_id` before (10.8). That is what
+ * `prompt=consent` asks for, so this implementation supports it by never
+ * skipping the page; AuthorizationRequest::$promptConsent records whether the
+ * request asked. A `resource` parameter is ignored: a sign-in covers every
+ * resource the Company offers Personal Agents (4.5).
  */
 final readonly class DirectSignIn
 {
@@ -45,7 +52,7 @@ final readonly class DirectSignIn
      */
     public function validate(array $query): AuthorizationRequest
     {
-        if (!$this->configuration->hasDirectSignIn()) {
+        if (!$this->configuration->directSignIn) {
             throw AuthorizationError::shown('Direct Sign-In is not offered here.');
         }
 
@@ -78,12 +85,15 @@ final readonly class DirectSignIn
         }
 
         try {
-            $scopes = Scopes::parse($query['scope'] ?? null, $this->configuration->directScopes ?? []);
+            $scopes = Scopes::parse($query['scope'] ?? null, $this->configuration->directScopes());
         } catch (PoppyError $error) {
             throw $this->redirectedError($redirectUri, $state, $error->error, $error->getMessage());
         }
 
-        return new AuthorizationRequest($client, $redirectUri, $scopes, $challenge, $state);
+        $prompt = $query['prompt'] ?? null;
+        $promptConsent = is_string($prompt) && in_array('consent', explode(' ', $prompt), true);
+
+        return new AuthorizationRequest($client, $redirectUri, $scopes, $challenge, $state, $promptConsent);
     }
 
     /**
@@ -106,6 +116,7 @@ final readonly class DirectSignIn
             'code_challenge' => $stored['code_challenge'] ?? null,
             'code_challenge_method' => 'S256',
             'scope' => is_array($scopes) ? implode(' ', array_filter($scopes, 'is_string')) : null,
+            'prompt' => ($stored['prompt_consent'] ?? false) === true ? 'consent' : null,
         ]);
     }
 

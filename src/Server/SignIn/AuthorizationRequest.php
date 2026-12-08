@@ -26,9 +26,10 @@ final readonly class AuthorizationRequest
         public array $scopes,
         public string $codeChallenge,
         public ?string $state,
+        public bool $promptConsent = false,
     ) {}
 
-    /** @return array{client_id: string, redirect_uri: string, scope: list<string>, code_challenge: string, state: string|null} */
+    /** @return array{client_id: string, redirect_uri: string, scope: list<string>, code_challenge: string, state: string|null, prompt_consent: bool} */
     public function toArray(): array
     {
         return [
@@ -37,6 +38,7 @@ final readonly class AuthorizationRequest
             'scope' => $this->scopes,
             'code_challenge' => $this->codeChallenge,
             'state' => $this->state,
+            'prompt_consent' => $this->promptConsent,
         ];
     }
 }

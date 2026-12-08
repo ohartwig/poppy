@@ -1,6 +1,6 @@
 {
     "name": "koh/poppy",
-    "description": "Framework-agnostic server core for the Personal Agent Protocol (Poppy): poppy.json discovery, issuer binding, agent identity, DPoP, Sessions, Direct and Device Sign-In, Account Tokens.",
+    "description": "Framework-agnostic server core for the Personal Agent Protocol (Poppy) 1.0: poppy.json discovery, issuer binding, agent identity, per-request Session JWTs with delegated keys, browser join, DPoP, Direct and Device Sign-In.",
     "type": "library",
     "license": "MIT",
     "keywords": [
@@ -28,6 +28,7 @@
         "ext-mbstring": "*",
         "ext-openssl": "*",
         "ext-sodium": "*",
+        "phpseclib/phpseclib": "^3.0.59",
         "psr/clock": "^1.0",
         "psr/http-client": "^1.0.3",
         "psr/http-factory": "^1.1.0",

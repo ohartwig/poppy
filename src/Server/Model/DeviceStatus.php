@@ -12,6 +12,6 @@ enum DeviceStatus: string
     case Pending = 'pending';
     case Approved = 'approved';
     case Denied = 'denied';
-    /** Exchanged for tokens, or ended with account_mismatch: either way it cannot be used again. */
+    /** Exchanged for tokens: it cannot be used again. */
     case Consumed = 'consumed';
 }

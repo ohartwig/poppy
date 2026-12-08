@@ -11,13 +11,14 @@ use Koh\Poppy\Server\ServerConfiguration;
 use Koh\Poppy\Server\TokenEndpoint;
 
 /**
- * The issuer's RFC 8414 metadata (Poppy 0.2, 3.2), and where it is served.
+ * The issuer's RFC 8414 metadata (Poppy 1.0, 3.2), and where it is served.
  *
- * `poppy_domains` is the issuer's half of the two-way check: it lists every
- * domain whose poppy.json names this issuer. `protected_resources` carries the
- * same binding in the form draft 0.3 uses (`https://{domain}`), so moving to
- * 0.3 is a version bump rather than a migration; 0.2 agents ignore it, as they
- * must ignore every field they do not know.
+ * `protected_resources` (RFC 9728 §4) is the issuer's half of the two-way
+ * check: `https://{domain}` for every domain whose issuer it is, and the
+ * resources of services with tokens of their own. `grant_types_supported`
+ * says which sign-in types the Company offers — `authorization_code` for
+ * Direct Sign-In, the device code grant for Device Sign-In — and always
+ * includes `refresh_token`.
  */
 final class AuthorizationServerMetadata
 {
@@ -29,12 +30,19 @@ final class AuthorizationServerMetadata
      */
     public static function build(ServerConfiguration $configuration, array $dpopAlgorithms, array $assertionAlgorithms): array
     {
-        $grants = [TokenEndpoint::GRANT_JWT_BEARER, 'refresh_token'];
-        if ($configuration->hasDirectSignIn()) {
+        $grants = ['refresh_token'];
+        if ($configuration->directSignIn) {
             $grants[] = 'authorization_code';
         }
-        if ($configuration->hasDeviceSignIn()) {
+        if ($configuration->deviceSignIn) {
             $grants[] = TokenEndpoint::GRANT_DEVICE_CODE;
+        }
+
+        $resources = $configuration->domainResources();
+        foreach ($configuration->apis as $api) {
+            if ($api->resource !== null && !in_array($api->resource, $resources, true)) {
+                $resources[] = $api->resource;
+            }
         }
 
         $endpoints = $configuration->endpoints;
@@ -46,31 +54,26 @@ final class AuthorizationServerMetadata
             'token_endpoint_auth_methods_supported' => ['private_key_jwt'],
             'token_endpoint_auth_signing_alg_values_supported' => $assertionAlgorithms,
             'revocation_endpoint_auth_methods_supported' => ['private_key_jwt'],
+            'revocation_endpoint_auth_signing_alg_values_supported' => $assertionAlgorithms,
             'dpop_signing_alg_values_supported' => $dpopAlgorithms,
             'client_id_metadata_document_supported' => true,
-            'poppy_domains' => array_map('strtolower', $configuration->domains),
-            'protected_resources' => array_map(static fn (string $domain): string => 'https://' . strtolower($domain), $configuration->domains),
+            'protected_resources' => $resources,
         ];
 
-        if ($configuration->hasDirectSignIn()) {
+        if ($configuration->directSignIn) {
             $metadata['authorization_endpoint'] = $endpoints->authorization;
             $metadata['response_types_supported'] = ['code'];
             $metadata['code_challenge_methods_supported'] = ['S256'];
             $metadata['authorization_response_iss_parameter_supported'] = true;
+            $metadata['prompt_values_supported'] = ['consent'];
         }
-        if ($configuration->hasDeviceSignIn()) {
+        if ($configuration->deviceSignIn) {
             $metadata['device_authorization_endpoint'] = $endpoints->deviceAuthorization;
         }
 
-        $scopes = $configuration->grantableScopes();
+        $scopes = $configuration->scopeNames();
         if ($scopes !== []) {
             $metadata['scopes_supported'] = $scopes;
-        }
-
-        foreach ($configuration->apis as $api) {
-            if ($api->resource !== null) {
-                $metadata['protected_resources'][] = $api->resource;
-            }
         }
 
         return $metadata;

@@ -10,14 +10,18 @@ namespace Koh\Poppy\Discovery;
 use Koh\Poppy\Http\Url;
 
 /**
- * An API listed in `poppy.json` (Poppy 0.2, section 6).
+ * An API listed in `poppy.json` (Poppy 1.0, section 7).
  *
  * An MCP server is always its own resource: Personal Agents ask for a token
  * with `resource` set to its URL, and only such tokens are accepted there
- * (4.3). Whether it verifies DPoP decides the token type — DPoP when it does,
+ * (4.5). Whether it verifies DPoP decides the token type — DPoP when it does,
  * a Bearer token valid at that server alone when it does not. An OpenAPI API
  * always uses DPoP, and has a resource only if the Company wants separate
  * tokens for it.
+ *
+ * The resource is not part of the `poppy.json` entry (removed in 0.3): a
+ * service with its own resource says so in its protected resource metadata
+ * (RFC 9728), which ProtectedResourceMetadata::forApi() builds.
  */
 final readonly class Api
 {
@@ -61,12 +65,6 @@ final readonly class Api
     /** @return array<string, string> */
     public function toArray(): array
     {
-        $entry = ['type' => $this->type, 'url' => $this->url, 'description' => trim($this->description)];
-        // An MCP server's resource is its url by definition; listing it again says nothing.
-        if ($this->resource !== null && !$this->isMcp()) {
-            $entry['resource'] = $this->resource;
-        }
-
-        return $entry;
+        return ['type' => $this->type, 'url' => $this->url, 'description' => trim($this->description)];
     }
 }

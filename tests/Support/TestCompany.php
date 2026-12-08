@@ -9,6 +9,7 @@ namespace Koh\Poppy\Tests\Support;
 
 use Koh\Poppy\Client\ListClientPolicy;
 use Koh\Poppy\Discovery\Api;
+use Koh\Poppy\Discovery\Scope;
 use Koh\Poppy\Dpop\TimeSlotNonceSource;
 use Koh\Poppy\Http\JsonFetcher;
 use Koh\Poppy\Http\PublicAddressGuard;
@@ -16,6 +17,7 @@ use Koh\Poppy\PoppyServer;
 use Koh\Poppy\Replay\InMemoryReplayGuard;
 use Koh\Poppy\Server\Endpoints;
 use Koh\Poppy\Server\NoRateLimit;
+use Koh\Poppy\Jose\Base64Url;
 use Koh\Poppy\Server\RateLimiter;
 use Koh\Poppy\Server\Scopes;
 use Koh\Poppy\Server\ServerConfiguration;
@@ -54,19 +56,7 @@ final class TestCompany
         $this->clock = $clock ?? new FrozenClock();
         $this->http = new FakeHttpClient();
         $this->storage = $storage ?? new InMemoryStorage();
-        $this->configuration = $configuration ?? new ServerConfiguration(
-            self::ISSUER,
-            ['shop.example'],
-            Endpoints::below(self::ISSUER),
-            directScopes: [Scopes::READ, Scopes::WRITE, 'addresses'],
-            deviceScopes: [Scopes::READ],
-            customScopes: ['addresses' => 'Manage saved shipping addresses'],
-            apis: [
-                Api::openApi(self::OPENAPI, 'Orders and returns'),
-                Api::mcp(self::MCP, 'Product search', supportsDpop: false),
-                Api::mcp(self::DPOP_MCP, 'Product search with DPoP', supportsDpop: true),
-            ],
-        );
+        $this->configuration = $configuration ?? self::configuration();
 
         $factory = new Psr17Factory();
         $this->server = new PoppyServer(
@@ -80,6 +70,29 @@ final class TestCompany
             $factory,
             $rateLimiter ?? new NoRateLimit(),
             $nonces ? new TimeSlotNonceSource(str_repeat('n', 32), $this->clock) : null,
+        );
+    }
+
+    public static function configuration(bool $directSignIn = true, bool $deviceSignIn = true): ServerConfiguration
+    {
+        return new ServerConfiguration(
+            self::ISSUER,
+            ['shop.example'],
+            Endpoints::below(self::ISSUER),
+            scopes: [
+                new Scope('orders:read', 'See your orders. Needed to track an order', Scope::CHANGES_NONE, true),
+                new Scope('orders:write', 'Return items and change orders', Scope::CHANGES_IRREVERSIBLE, true),
+                new Scope('addresses', 'Manage saved shipping addresses'),
+                new Scope(Scopes::BROWSER_SIGN_IN, 'Use the website signed in, with the other access you approve'),
+            ],
+            directSignIn: $directSignIn,
+            deviceSignIn: $deviceSignIn,
+            deviceScopes: ['orders:read'],
+            apis: [
+                Api::openApi(self::OPENAPI, 'Orders and returns'),
+                Api::mcp(self::MCP, 'Product search', supportsDpop: false),
+                Api::mcp(self::DPOP_MCP, 'Product search with DPoP', supportsDpop: true),
+            ],
         );
     }
 
@@ -131,18 +144,54 @@ final class TestCompany
     }
 
     /**
-     * @param array<string, string> $extra
+     * Direct Sign-In from the authorization request to the token response.
      *
-     * @return array<string, mixed> the token response of a fresh signed-out Session
+     * @param list<string>          $scopes
+     * @param list<string>|null     $approve the scopes the User approves; all requested when null
+     * @param array<string, string> $extra   further token request parameters, such as resource
+     *
+     * @return array<string, mixed>
      */
-    public function startSession(PersonalAgent $agent, string $userId = 'usr_Q7c1vK', array $extra = []): array
+    public function signIn(PersonalAgent $agent, array $scopes = ['orders:read'], ?array $approve = null, string $account = 'customer-42', array $extra = []): array
     {
+        $verifier = str_repeat('v', 43);
+        $request = $this->server->directSignIn()->validate([
+            'response_type' => 'code',
+            'client_id' => $agent->clientId,
+            'redirect_uri' => $agent->redirectUri,
+            'scope' => implode(' ', $scopes),
+            'state' => 'Xq81vR',
+            'code_challenge' => Base64Url::encode(hash('sha256', $verifier, true)),
+            'code_challenge_method' => 'S256',
+            'prompt' => 'consent',
+        ]);
+        $redirect = $this->server->directSignIn()->approve($request, $account, $approve ?? $scopes);
+        parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
+        \assert(is_string($query['code'] ?? null));
+
         $response = $this->token($agent, $extra + [
-            'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-            'assertion' => $agent->sessionAssertion(self::ISSUER, $userId, $this->clock->now()),
+            'grant_type' => 'authorization_code',
+            'code' => $query['code'],
+            'redirect_uri' => $agent->redirectUri,
+            'code_verifier' => $verifier,
         ]);
         \assert($response->getStatusCode() === 200, (string) $response->getBody());
 
         return self::json($response);
+    }
+
+    /**
+     * A request to a resource of this Company, carrying the Session header and, if given, the access token.
+     *
+     * @param array<string, mixed> $claims Session JWT claim overrides
+     */
+    public function request(PersonalAgent $agent, string $method, string $url, ?string $accessToken = null, string $tokenType = 'DPoP', string $body = '', array $claims = []): ServerRequestInterface
+    {
+        $request = new ServerRequest($method, $url);
+        if ($body !== '') {
+            $request = $request->withHeader('Content-Type', 'application/json')->withBody((new Psr17Factory())->createStream($body));
+        }
+
+        return $agent->sign($request, self::ISSUER, $this->clock->now(), $accessToken, $tokenType, $claims);
     }
 }

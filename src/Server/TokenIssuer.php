@@ -7,16 +7,15 @@ declare(strict_types=1);
 
 namespace Koh\Poppy\Server;
 
-use Koh\Poppy\Server\Model\AccountToken;
-use Koh\Poppy\Server\Model\Session;
-use Koh\Poppy\Server\Model\SessionToken;
+use Koh\Poppy\Server\Model\AccessToken;
+use Koh\Poppy\Server\Model\RefreshToken;
 use Koh\Poppy\Server\Model\TokenType;
 use Koh\Poppy\Server\Storage\PoppyStorage;
 use Psr\Clock\ClockInterface;
 
 /**
- * Creates Sessions, Session Tokens and Account Tokens, and the response
- * bodies that carry them (Poppy 0.2, 4.2 and 4.4).
+ * Creates refresh and access tokens, and the response bodies that carry them
+ * (Poppy 1.0, 4.4, 4.5 and 4.7).
  *
  * @internal
  */
@@ -28,67 +27,52 @@ final readonly class TokenIssuer
         private ClockInterface $clock,
     ) {}
 
-    public function startSession(string $clientId, string $userId): Session
-    {
-        $now = $this->clock->now();
-        $session = new Session(
-            Secrets::id('ses_'),
-            $clientId,
-            $userId,
-            $now,
-            $now->modify('+' . $this->configuration->sessionLifetime . ' seconds'),
-        );
-        $this->storage->saveSession($session);
-
-        return $session;
-    }
-
     /** @param list<string> $scopes */
-    public function accountToken(Session $session, string $accountId, array $scopes): IssuedAccountToken
+    public function refreshToken(string $clientId, string $accountId, array $scopes, ?string $jkt): IssuedRefreshToken
     {
         $now = $this->clock->now();
-        $value = Secrets::token('pat_');
-        $ttl = $this->configuration->accountTokenTtl;
-        $token = new AccountToken(
-            Secrets::id('act_'),
+        $value = Secrets::token('prt_');
+        $ttl = $this->configuration->refreshTokenTtl;
+        $token = new RefreshToken(
+            Secrets::id('rt_'),
             Secrets::hash($value),
-            $session->clientId,
-            $session->userId,
+            $clientId,
             $accountId,
             $scopes,
             $now,
             $ttl !== null ? $now->modify('+' . $ttl . ' seconds') : null,
+            null,
+            $jkt,
         );
-        $this->storage->saveAccountToken($token);
+        $this->storage->saveRefreshToken($token);
 
-        return new IssuedAccountToken($token, $value);
+        return new IssuedRefreshToken($token, $value);
     }
 
     /**
-     * Issues a Session Token for the Session as it is now, and returns the
-     * token response. The Session must already be saved in its current state.
+     * Issues an access token under a refresh token and returns the token
+     * response (4.7). `scope` is always included: RFC 6749 §5.1 makes it
+     * optional only when it equals the request, and saying it costs nothing.
      *
-     * @param list<string> $scopes the scopes this token carries, at most the Session's
+     * @param list<string> $scopes the scopes this token carries, at most the refresh token's
      *
      * @return array<string, mixed>
      */
-    public function sessionTokenResponse(Session $session, TokenType $type, ?string $jkt, ?string $resource, array $scopes, ?IssuedAccountToken $accountToken = null): array
+    public function tokenResponse(RefreshToken $refreshToken, TokenType $type, ?string $jkt, ?string $resource, array $scopes, ?IssuedRefreshToken $issued = null): array
     {
         $now = $this->clock->now();
-        $ttl = $this->configuration->sessionTokenTtl;
-        $value = Secrets::token('pst_');
-        $signedIn = $session->isSignedIn();
+        $ttl = $this->configuration->accessTokenTtl;
+        $value = Secrets::token('pat_');
 
-        $this->storage->saveSessionToken(new SessionToken(
+        $this->storage->saveAccessToken(new AccessToken(
             Secrets::hash($value),
-            $session->id,
-            $session->clientId,
-            $session->userId,
+            $refreshToken->clientId,
+            $refreshToken->accountId,
+            $refreshToken->id,
             $type,
             $type === TokenType::DPoP ? $jkt : null,
             $resource,
-            $signedIn ? $scopes : [],
-            $session->accountTokenId,
+            $scopes,
             $now,
             $now->modify('+' . $ttl . ' seconds'),
         ));
@@ -97,16 +81,10 @@ final readonly class TokenIssuer
             'access_token' => $value,
             'token_type' => $type->value,
             'expires_in' => $ttl,
-            'scope' => $signedIn ? Scopes::format($scopes) : '',
-            'session_id' => $session->id,
-            'signed_in' => $signedIn,
+            'scope' => Scopes::format($scopes),
         ];
-
-        if ($accountToken !== null) {
-            $response['refresh_token'] = $accountToken->value;
-            if ($accountToken->token->expiresAt !== null) {
-                $response['refresh_token_expires_in'] = $accountToken->token->expiresAt->getTimestamp() - $now->getTimestamp();
-            }
+        if ($issued !== null) {
+            $response['refresh_token'] = $issued->value;
         }
 
         return $response;

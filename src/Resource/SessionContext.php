@@ -10,18 +10,25 @@ namespace Koh\Poppy\Resource;
 use Koh\Poppy\Exception\PoppyError;
 
 /**
- * Who an API or conversation request comes from: always a known Personal
- * Agent and User (Poppy 0.2, section 6), and an account when signed in.
+ * Who a verified request comes from (Poppy 1.0, section 5): always a known
+ * Personal Agent, User and Session; an account and scopes when the request
+ * carried a valid access token.
+ *
+ * `sessionKey` names the Session in storage — the digest of `client_id`, `sid`
+ * and User ID. `sid` is the Personal Agent's own Session ID.
  */
 final readonly class SessionContext
 {
     /** @param list<string> $scopes */
     public function __construct(
-        public string $sessionId,
+        public string $sessionKey,
+        public string $sid,
         public string $clientId,
         public string $userId,
-        public ?string $accountId,
-        public array $scopes,
+        public ?string $agentId,
+        public ?string $accountId = null,
+        public array $scopes = [],
+        public ?string $refreshTokenId = null,
     ) {}
 
     public function isSignedIn(): bool
@@ -35,17 +42,20 @@ final readonly class SessionContext
     }
 
     /**
-     * @throws PoppyError sign_in_required (403) or insufficient_scope (403)
+     * The account the request may act on with these scopes.
+     *
+     * @throws PoppyError a 401 challenge without an error code when the request is signed out,
+     *                    `insufficient_scope` (403) when the token lacks a scope (section 7)
      */
     public function requireScopes(string ...$scopes): string
     {
+        $scopes = array_values($scopes);
         if ($this->accountId === null) {
-            throw PoppyError::signInRequired();
+            throw PoppyError::signInRequired($scopes);
         }
 
-        $missing = array_values(array_diff($scopes, $this->scopes));
-        if ($missing !== []) {
-            throw PoppyError::insufficientScope(array_values($scopes));
+        if (array_diff($scopes, $this->scopes) !== []) {
+            throw PoppyError::insufficientScope($scopes);
         }
 
         return $this->accountId;

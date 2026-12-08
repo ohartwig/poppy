@@ -8,12 +8,17 @@ declare(strict_types=1);
 namespace Koh\Poppy\Tests\Server;
 
 use Koh\Poppy\Exception\PoppyError;
+use Koh\Poppy\Server\BrowserSessions;
+use Koh\Poppy\Server\JoinedBrowser;
+use Koh\Poppy\Server\Model\Session;
 use Koh\Poppy\Tests\Support\PersonalAgent;
 use Koh\Poppy\Tests\Support\TestCompany;
-use PHPUnit\Framework\Attributes\DataProvider;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 
-/** A Personal Agent's browser joining a Session (Poppy 0.2, section 5). */
+/** Browser join with an authorized one-time code (Poppy 1.0, section 6 and 10.6). */
 final class BrowserSessionsTest extends TestCase
 {
     private const ENDPOINT = 'https://shop.example/poppy/browser-session';
@@ -22,99 +27,192 @@ final class BrowserSessionsTest extends TestCase
 
     private PersonalAgent $agent;
 
+    private BrowserSessions $sessions;
+
     protected function setUp(): void
     {
         $this->company = new TestCompany();
         $this->agent = new PersonalAgent();
         $this->agent->publish($this->company->http);
+        $this->sessions = $this->company->server->browserSessions(self::ENDPOINT);
     }
 
-    public function testJoinsTheSession(): void
+    public function testThePageHandsOutACodeBoundToThisBrowser(): void
     {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $assertion = $this->agent->browserAssertion(self::ENDPOINT, 'usr_1', $sessionId, 'https://www.shop.example/orders', $this->company->clock->now());
+        $page = $this->sessions->page(new ServerRequest('GET', self::ENDPOINT));
 
-        [$session, $returnTo] = $this->sessions()->join($assertion);
+        self::assertSame(200, $page->getStatusCode());
+        self::assertSame('no-store', $page->getHeaderLine('Cache-Control'));
+        self::assertStringContainsString("frame-ancestors 'none'", $page->getHeaderLine('Content-Security-Policy'));
+        self::assertSame('same-origin', $page->getHeaderLine('Cross-Origin-Opener-Policy'));
+        self::assertMatchesRegularExpression('/^__Host-poppy_join=pj_[A-Za-z0-9_-]{43}; Path=\/; Max-Age=60; Secure; HttpOnly; SameSite=Strict$/', $page->getHeaderLine('Set-Cookie'));
+        self::assertStringContainsString('<form method="post" action="/poppy/browser-session">', (string) $page->getBody());
+        self::assertMatchesRegularExpression('/name="code" value="bc_[A-Za-z0-9_-]{43}"/', (string) $page->getBody(), 'a code of at least 128 random bits');
 
-        self::assertSame($sessionId, $session->id);
-        self::assertSame('https://www.shop.example/orders', $returnTo);
-        self::assertSame($sessionId, $this->sessions()->current($sessionId)?->id);
+        self::assertSame(405, $this->sessions->page(new ServerRequest('POST', self::ENDPOINT))->getStatusCode());
     }
 
-    public function testTheAccountFollowsTheSignIn(): void
+    public function testASignedOutJoin(): void
     {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $sessions = $this->sessions();
-        $session = $sessions->current($sessionId);
-        self::assertNotNull($session);
-        self::assertNull($sessions->account($session));
+        [$code, $cookie] = $this->load();
 
-        $issued = (new \Koh\Poppy\Server\TokenIssuer($this->company->configuration, $this->company->storage, $this->company->clock))->accountToken($session, 'account-A', ['poppy:read']);
-        $this->company->storage->saveSession($session->signIn($issued->token, ['poppy:read']));
-        $signedIn = $sessions->current($sessionId);
-        self::assertNotNull($signedIn);
-        self::assertSame('account-A', $sessions->account($signedIn));
+        self::assertSame(204, $this->authorize($code)->getStatusCode());
+        $joined = $this->submit($code, $cookie);
 
-        $this->company->clock->advance(7776000);
-        self::assertNull($sessions->account($signedIn), 'an expired Account Token signs the browser out');
+        self::assertSame(Session::keyFor($this->agent->clientId, PersonalAgent::SID, PersonalAgent::USER), $joined->sessionKey);
+        self::assertFalse($joined->isSignedIn());
+        self::assertEquals($joined, $this->sessions->current($joined->joinId));
+        self::assertSame('__Host-poppy_join=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict', BrowserSessions::clearJoinCookie());
+    }
 
+    public function testASignedInJoinActsForTheAccountUntilSignOut(): void
+    {
+        $tokens = $this->company->signIn($this->agent, ['orders:read', 'poppy:browser-sign-in']);
+        [$code, $cookie] = $this->load();
+
+        self::assertSame(204, $this->authorize($code, TestCompany::text($tokens, 'access_token'))->getStatusCode());
+        $joined = $this->submit($code, $cookie);
+
+        self::assertSame('customer-42', $joined->accountId);
+        self::assertTrue($joined->hasScope('orders:read'));
+        self::assertSame('customer-42', $this->sessions->current($joined->joinId)?->accountId);
+
+        $this->company->server->disconnector()->disconnect('customer-42', $this->agent->clientId);
+
+        $after = $this->sessions->current($joined->joinId);
+        self::assertInstanceOf(JoinedBrowser::class, $after, 'the browser stays in the Session');
+        self::assertNull($after->accountId, 'but stops acting for the account at sign-out (section 6)');
+        self::assertSame([], $after->scopes);
+    }
+
+    public function testSigningInNeedsTheBrowserSignInScope(): void
+    {
+        $tokens = $this->company->signIn($this->agent, ['orders:read']);
+        [$code, $cookie] = $this->load();
+
+        $refused = $this->authorize($code, TestCompany::text($tokens, 'access_token'));
+        self::assertSame(403, $refused->getStatusCode());
+        self::assertStringContainsString('error="insufficient_scope"', $refused->getHeaderLine('WWW-Authenticate'));
+        self::assertStringContainsString('scope="poppy:browser-sign-in"', $refused->getHeaderLine('WWW-Authenticate'));
+
+        self::assertSame(204, $this->authorize($code)->getStatusCode(), 'the same code can still be authorized signed out');
+        self::assertFalse($this->submit($code, $cookie)->isSignedIn());
+    }
+
+    public function testACodeLoadedInAnotherBrowserCannotBeSubmittedHere(): void
+    {
+        [$code] = $this->load();
+        [, $attackerCookie] = $this->load();
+        $this->authorize($code);
+
+        $this->assertSubmitFails($code, $attackerCookie, 'not loaded in this browser');
+        $this->assertSubmitFails($code, null, 'already used', 'the first submission used the code up');
+    }
+
+    public function testACodeIsSubmittedOnce(): void
+    {
+        [$code, $cookie] = $this->load();
+        $this->authorize($code);
+        $this->submit($code, $cookie);
+
+        $this->assertSubmitFails($code, $cookie, 'already used');
+    }
+
+    public function testAnUnauthorizedOrExpiredCodeFails(): void
+    {
+        [$code, $cookie] = $this->load();
+        $this->assertSubmitFails($code, $cookie, 'not authorized');
+
+        [$late, $lateCookie] = $this->load();
+        $this->authorize($late);
+        $this->company->clock->advance(60);
+        $this->assertSubmitFails($late, $lateCookie, 'expired');
+
+        [$unknown, $unknownCookie] = $this->load();
+        $this->assertSubmitFails('bc_unknown', $unknownCookie, 'unknown');
+        self::assertNotSame('', $unknown);
+    }
+
+    public function testACodeIsAuthorizedOnceAndBeforeItExpires(): void
+    {
+        [$code] = $this->load();
+        self::assertSame(204, $this->authorize($code)->getStatusCode());
+        self::assertSame('invalid_request', TestCompany::json($this->authorize($code))['error'], 'only once');
+
+        [$late] = $this->load();
+        $this->company->clock->advance(60);
+        self::assertSame(400, $this->authorize($late)->getStatusCode());
+
+        self::assertSame('invalid_request', TestCompany::json($this->authorize('bc_unknown'))['error']);
+    }
+
+    public function testAuthorizingNeedsAVerifiedSessionAndAJsonBody(): void
+    {
+        [$code] = $this->load();
+        $request = $this->company->request($this->agent, 'POST', $this->sessions->authorizeUrl(), body: '{"code":"' . $code . '"}');
+
+        self::assertSame('invalid_session', TestCompany::json($this->sessions->authorize($request->withoutHeader('Poppy-Session')))['error']);
+        self::assertSame('version_unsupported', TestCompany::json($this->sessions->authorize($this->company->request($this->agent, 'POST', $this->sessions->authorizeUrl(), body: '{"code":"' . $code . '"}')->withoutHeader('Poppy-Version')))['error']);
+        self::assertSame('invalid_request', TestCompany::json($this->sessions->authorize($this->company->request($this->agent, 'POST', $this->sessions->authorizeUrl(), body: 'code=' . $code)))['error']);
+        self::assertSame('invalid_request', TestCompany::json($this->sessions->authorize($this->company->request($this->agent, 'POST', $this->sessions->authorizeUrl(), body: '{"code":5}')))['error']);
+        self::assertSame(400, $this->sessions->authorize($this->company->request($this->agent, 'GET', $this->sessions->authorizeUrl()))->getStatusCode());
+    }
+
+    public function testAnEndedSessionEndsTheBrowsersTieToIt(): void
+    {
+        [$code, $cookie] = $this->load();
+        $this->authorize($code);
+        $joined = $this->submit($code, $cookie);
+
+        $this->company->storage->endSession($joined->sessionKey, $this->company->clock->now());
+
+        self::assertNull($this->sessions->current($joined->joinId));
+        self::assertNull($this->sessions->current('bj_unknown'));
+    }
+
+    public function testTheTieNeverOutlivesTheSession(): void
+    {
+        [$code, $cookie] = $this->load();
+        $this->authorize($code);
+        $joined = $this->submit($code, $cookie);
+
+        self::assertEquals($this->company->storage->findSession($joined->sessionKey)?->expiresAt, $joined->expiresAt);
         $this->company->clock->advance($this->company->configuration->sessionLifetime);
-        self::assertNull($sessions->current($sessionId), 'an ended Session is gone');
+        self::assertNull($this->sessions->current($joined->joinId));
     }
 
-    public function testRefusesAReplay(): void
+    /** @return array{string, string} the code from the page and the cookie set with it */
+    private function load(): array
     {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $assertion = $this->agent->browserAssertion(self::ENDPOINT, 'usr_1', $sessionId, 'https://shop.example/', $this->company->clock->now());
-        $sessions = $this->sessions();
+        $page = $this->sessions->page(new ServerRequest('GET', self::ENDPOINT));
+        preg_match('/name="code" value="([^"]+)"/', (string) $page->getBody(), $code);
+        preg_match('/^__Host-poppy_join=([^;]+);/', $page->getHeaderLine('Set-Cookie'), $cookie);
 
-        $sessions->join($assertion);
-        $this->expectException(PoppyError::class);
-        $sessions->join($assertion);
+        return [$code[1] ?? '', $cookie[1] ?? ''];
     }
 
-    public function testRefusesAnotherUsersSession(): void
+    private function authorize(string $code, ?string $accessToken = null): ResponseInterface
     {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-
-        $this->expectException(PoppyError::class);
-        $this->sessions()->join($this->agent->browserAssertion(self::ENDPOINT, 'usr_2', $sessionId, 'https://shop.example/', $this->company->clock->now()));
+        return $this->sessions->authorize($this->company->request($this->agent, 'POST', $this->sessions->authorizeUrl(), $accessToken, body: json_encode(['code' => $code], JSON_THROW_ON_ERROR)));
     }
 
-    public function testRefusesAReturnUrlOffTheDomain(): void
+    private function submit(string $code, ?string $cookie): JoinedBrowser
     {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
+        $request = (new ServerRequest('POST', self::ENDPOINT))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withBody((new Psr17Factory())->createStream('code=' . rawurlencode($code)));
 
-        $this->expectException(PoppyError::class);
-        $this->sessions()->join($this->agent->browserAssertion(self::ENDPOINT, 'usr_1', $sessionId, 'https://shop.example.evil.example/', $this->company->clock->now()));
+        return $this->sessions->submit($cookie !== null ? $request->withCookieParams([BrowserSessions::JOIN_COOKIE => $cookie]) : $request);
     }
 
-    /** @return iterable<string, array{string}> */
-    public static function returnUrlsABrowserReadsDifferently(): iterable
+    private function assertSubmitFails(string $code, ?string $cookie, string $reason, string $message = ''): void
     {
-        yield 'backslash: a browser goes to evil.example' => ['https://evil.example\.shop.example/login'];
-        yield 'backslash before the path' => ['https://evil.example\@www.shop.example/'];
-        yield 'trailing dot' => ['https://shop.example./'];
-        yield 'encoded slash in the host' => ['https://evil.example%2f.shop.example/'];
-    }
-
-    #[DataProvider('returnUrlsABrowserReadsDifferently')]
-    public function testRefusesAReturnUrlWhoseHostIsNotPlain(string $returnTo): void
-    {
-        $sessionId = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-
-        $this->expectException(PoppyError::class);
-        $this->sessions()->join($this->agent->browserAssertion(self::ENDPOINT, 'usr_1', $sessionId, $returnTo, $this->company->clock->now()));
-    }
-
-    public function testASessionAssertionIsNotABrowserAssertion(): void
-    {
-        $this->expectException(PoppyError::class);
-        $this->sessions()->join($this->agent->sessionAssertion(self::ENDPOINT, 'usr_1', $this->company->clock->now()));
-    }
-
-    private function sessions(): \Koh\Poppy\Server\BrowserSessions
-    {
-        return $this->company->server->browserSessions(self::ENDPOINT, 'shop.example');
+        try {
+            $this->submit($code, $cookie);
+            self::fail('expected the join to fail: ' . $reason);
+        } catch (PoppyError $error) {
+            self::assertSame('invalid_request', $error->error);
+            self::assertStringContainsString($reason, $error->getMessage(), $message);
+        }
     }
 }

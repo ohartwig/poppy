@@ -19,9 +19,10 @@ use Psr\Clock\ClockInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Verifies a DPoP proof as RFC 9449 §4.3 describes, with the choices Poppy 0.2
- * section 4.3 makes: ES256 is always accepted, and the token endpoint rejects a
- * reused `jti` while other endpoints may.
+ * Verifies a DPoP proof as RFC 9449 §4.3 describes. Binding tokens with DPoP
+ * is the Company's choice in Poppy 1.0 (4.5); this package makes it for every
+ * token except one for a service without DPoP, always accepts ES256, and
+ * rejects a reused `jti` at the token endpoint while resources may.
  *
  * The URL the proof must name is passed in rather than read from the request.
  * Behind a TLS-terminating proxy the request knows only its internal URL, and
@@ -56,7 +57,7 @@ final readonly class DpopVerifier
      * @param string|null $accessToken   the token sent with the proof; its hash must be in `ath`
      * @param string|null $boundJkt      the key the token is bound to
      * @param bool        $rejectReplays true at the token endpoint, where a replay could mint a token
-     * @param int         $status        400 at the token endpoint, 401 at resources (Poppy 0.2, 4.3)
+     * @param int         $status        400 at the token endpoint, 401 at resources (RFC 9449 §7.1)
      *
      * @throws PoppyError invalid_dpop_proof or use_dpop_nonce
      */

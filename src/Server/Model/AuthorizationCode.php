@@ -8,8 +8,8 @@ declare(strict_types=1);
 namespace Koh\Poppy\Server\Model;
 
 /**
- * A Direct Sign-In the User approved, waiting to be exchanged (Poppy 0.2,
- * 4.5). Single use: the storage hands it out once and deletes it.
+ * A Direct Sign-In the User approved, waiting to be exchanged (Poppy 1.0,
+ * 4.2). Single use: the storage hands it out once and deletes it.
  */
 final readonly class AuthorizationCode
 {

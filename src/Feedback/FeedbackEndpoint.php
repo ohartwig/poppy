@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Koh\Poppy\Feedback;
 
 use Koh\Poppy\Exception\PoppyError;
-use Koh\Poppy\Resource\Challenge;
+use Koh\Poppy\Resource\ResourceErrors;
 use Koh\Poppy\Resource\ResourceGuard;
 use Koh\Poppy\Server\JsonResponder;
 use Koh\Poppy\Server\NoRateLimit;
@@ -18,21 +18,24 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * `POST {feedback.endpoint}` (Poppy 0.2, section 8): a Session Token, signed
- * in or out, and no scope; 202 with no body.
+ * `POST {feedback.endpoint}` (Poppy 1.0, 9.3). The endpoint is listed in the
+ * tasks response, not in `poppy.json`.
+ *
+ * The Session header is verified before a report is attributed to a
+ * Personal Agent, User and Session; signed in or out, no scope is needed.
+ * The answer is 202 with no body.
  */
 final readonly class FeedbackEndpoint
 {
     private const MAX_BYTES = 8192;
 
-    /** @param list<string> $dpopAlgorithms */
     public function __construct(
         private string $endpoint,
         private ResourceGuard $guard,
         private FeedbackSink $sink,
         private JsonResponder $responder,
+        private ResourceErrors $errors,
         private ClockInterface $clock,
-        private array $dpopAlgorithms,
         private RateLimiter $rateLimiter = new NoRateLimit(),
     ) {}
 
@@ -44,11 +47,7 @@ final readonly class FeedbackEndpoint
             }
             $session = $this->guard->authenticate($request, $this->endpoint);
         } catch (PoppyError $error) {
-            $response = $this->responder->error($error);
-
-            return $error->status === 401 || $error->status === 403
-                ? $response->withHeader('WWW-Authenticate', Challenge::header($error, $this->dpopAlgorithms))
-                : $response;
+            return $this->errors->response($error);
         }
 
         try {
@@ -64,8 +63,10 @@ final readonly class FeedbackEndpoint
 
             $this->sink->record(FeedbackReport::fromJson($body), $session, $this->clock->now());
         } catch (PoppyError $error) {
-            // Section 8 points to 7.13 for these: a body with `error` only.
-            return $this->responder->json(['error' => $error->error], $error->status, $error->headers);
+            // 9.3 points to 8.13 for these: a body with `error` only.
+            return $error->hasCode()
+                ? $this->responder->json(['error' => $error->error], $error->status, $error->headers)
+                : $this->responder->error($error);
         }
 
         return $this->responder->empty(202);

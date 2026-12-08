@@ -7,74 +7,73 @@ declare(strict_types=1);
 
 namespace Koh\Poppy\Server\Storage;
 
-use Koh\Poppy\Server\Model\AccountToken;
+use Koh\Poppy\Server\Model\AccessToken;
 use Koh\Poppy\Server\Model\AuthorizationCode;
+use Koh\Poppy\Server\Model\BrowserJoin;
 use Koh\Poppy\Server\Model\DeviceAuthorization;
+use Koh\Poppy\Server\Model\RefreshToken;
 use Koh\Poppy\Server\Model\Session;
-use Koh\Poppy\Server\Model\SessionToken;
 
 /**
  * Persistence for the protocol state, implemented once per framework.
  *
- * Two methods carry a concurrency contract, and the protocol's single-use
- * guarantees rest on them: consumeAuthorizationCode() and
- * consumeApprovedDeviceAuthorization() must hand a record out at most once
- * even when two requests race — DELETE … RETURNING, or an UPDATE whose WHERE
- * clause includes the expected state and whose affected-row count decides.
+ * Several methods carry a concurrency contract, and the protocol's single-use
+ * and "never switches account" guarantees rest on them. Each one is a single
+ * conditional statement whose affected-row count decides — never a read
+ * followed by a write:
  *
- * A device authorization is the one record two requests write while it is
- * pending: the Personal Agent's poll and the User's decision. Its three
- * transition methods — recordDevicePoll(), approveDeviceAuthorization() and
- * denyDeviceAuthorization() — therefore write only their own columns and only
- * while the record is still pending, in one conditional statement. Writing
- * back a record read earlier would let a poll undo an approval, or a second
- * approval re-arm a device code that was already used.
+ * - startSession(): two first requests of a Session race; both get the one
+ *   record that was stored.
+ * - bindSessionAccount(): sets the account only while none or the same one
+ *   is set.
+ * - consumeAuthorizationCode() and consumeApprovedDeviceAuthorization():
+ *   hand a record out at most once.
+ * - recordDevicePoll(), approveDeviceAuthorization() and
+ *   denyDeviceAuthorization(): write only their own columns, and only while
+ *   the authorization is still pending.
+ * - authorizeBrowserJoin() and submitBrowserJoin(): each succeeds once per
+ *   code.
  *
- * Every other method is ordinary read and write.
- *
- * Token values are never passed in: lookups use the SHA-256 hash, so a
- * database dump contains no usable token.
+ * Token values and codes are never passed in: lookups use the SHA-256 hash,
+ * so a database dump contains no usable token.
  */
 interface PoppyStorage
 {
-    /** Stores a new Session. A sign-in goes through signInSession(), a sign-out through signOutSessions(). */
-    public function saveSession(Session $session): void;
-
-    public function findSession(string $id): ?Session;
+    public function findSession(string $key): ?Session;
 
     /**
-     * Signs a Session in under an Account Token, atomically: sets the account,
-     * the token and the scopes in one conditional statement. False when the
-     * Session does not exist or was ever signed in to another account (4.4);
-     * nothing is written then.
-     *
-     * The condition belongs in the statement. A Session read earlier may have
-     * been signed in to another account since.
-     *
-     * @param list<string> $scopes
+     * Stores a new Session, or returns the one already stored under its key
+     * when another request started it first. Never overwrites.
      */
-    public function signInSession(string $sessionId, AccountToken $token, array $scopes): bool;
-
-    /** Signs out every Session currently signed in under this Account Token (4.9). */
-    public function signOutSessions(string $accountTokenId): void;
-
-    public function saveAccountToken(AccountToken $token): void;
-
-    public function findAccountTokenByHash(string $hash): ?AccountToken;
-
-    public function findAccountToken(string $id): ?AccountToken;
+    public function startSession(Session $session): Session;
 
     /**
-     * The Account Tokens one account granted, for the account page where the
-     * User disconnects Personal Agents (4.9).
-     *
-     * @return list<AccountToken>
+     * Records the account a Session uses, atomically: succeeds when the
+     * Session has no account yet or already has this one, and changes nothing
+     * otherwise.
      */
-    public function findAccountTokensForAccount(string $accountId): array;
+    public function bindSessionAccount(string $key, string $accountId): bool;
 
-    public function saveSessionToken(SessionToken $token): void;
+    /** Marks a Session ended. Its record stays until it expires, so a request for it gets `session_ended` (5.5). */
+    public function endSession(string $key, \DateTimeImmutable $at): void;
 
-    public function findSessionTokenByHash(string $hash): ?SessionToken;
+    public function saveRefreshToken(RefreshToken $token): void;
+
+    public function findRefreshTokenByHash(string $hash): ?RefreshToken;
+
+    public function findRefreshToken(string $id): ?RefreshToken;
+
+    /**
+     * The refresh tokens one account granted, for the account page where the
+     * User disconnects Personal Agents (5.5).
+     *
+     * @return list<RefreshToken>
+     */
+    public function findRefreshTokensForAccount(string $accountId): array;
+
+    public function saveAccessToken(AccessToken $token): void;
+
+    public function findAccessTokenByHash(string $hash): ?AccessToken;
 
     public function saveAuthorizationCode(AuthorizationCode $code): void;
 
@@ -112,9 +111,34 @@ interface PoppyStorage
      * has not exchanged yet: removes its authorization codes and moves its
      * approved device authorizations to denied. Called when the User
      * disconnects the agent, so a sign-in approved a minute earlier cannot be
-     * turned into a new Account Token afterwards.
+     * turned into a new refresh token afterwards.
      */
     public function cancelApprovedSignIns(string $accountId, string $clientId): void;
+
+    /** Stores the record of a code handed out in step 1 of a browser join (section 6). */
+    public function saveBrowserJoin(BrowserJoin $join): void;
+
+    public function findBrowserJoinByCode(string $codeHash): ?BrowserJoin;
+
+    public function findBrowserJoin(string $id): ?BrowserJoin;
+
+    /**
+     * Step 2: records who authorized a code, atomically, and only while it is
+     * unauthorized, unsubmitted and unexpired at `$at`. False otherwise.
+     *
+     * @param list<string> $scopes
+     */
+    public function authorizeBrowserJoin(string $codeHash, string $sessionKey, ?string $accountId, ?string $refreshTokenId, array $scopes, \DateTimeImmutable $at): bool;
+
+    /**
+     * Step 3: marks a code submitted, atomically, and only if it never was.
+     * The first submission uses the code up whatever the outcome; on success
+     * the caller extends the record with extendBrowserJoin().
+     */
+    public function submitBrowserJoin(string $codeHash, \DateTimeImmutable $at): bool;
+
+    /** Sets how long a joined browser stays tied to its Session. */
+    public function extendBrowserJoin(string $id, \DateTimeImmutable $until): void;
 
     /** Removes expired records. Called from a scheduled task, never on the request path. */
     public function purgeExpired(\DateTimeImmutable $now): void;

@@ -46,9 +46,6 @@ final class ClientMetadataResolverTest extends TestCase
         self::assertSame($this->agent->jwksUri, $metadata->jwksUri);
         self::assertTrue($metadata->allowsRedirectUri('https://app.agent.example/cb'));
         self::assertFalse($metadata->allowsRedirectUri('https://agent.example/cb/'), 'exact match only');
-        self::assertTrue($metadata->supportsExtension('operations'));
-        self::assertFalse($metadata->supportsExtension('broken'));
-        self::assertCount(1, $metadata->extensions);
         self::assertCount(1, $metadata->keys->keys);
     }
 

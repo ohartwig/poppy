@@ -8,17 +8,16 @@ declare(strict_types=1);
 namespace Koh\Poppy\Tests\Resource;
 
 use Koh\Poppy\Exception\PoppyError;
-use Koh\Poppy\Jose\Base64Url;
-use Koh\Poppy\Resource\Challenge;
-use Koh\Poppy\Server\TokenEndpoint;
+use Koh\Poppy\Resource\SessionContext;
+use Koh\Poppy\Server\Model\Session;
+use Koh\Poppy\Session\ProtocolVersion;
 use Koh\Poppy\Tests\Support\KeyPair;
 use Koh\Poppy\Tests\Support\PersonalAgent;
 use Koh\Poppy\Tests\Support\TestCompany;
-use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ServerRequestInterface;
 
-/** Session Tokens at APIs and MCP servers (Poppy 0.2, 4.3 and section 6). */
+/** A request at an API (Poppy 1.0, 3.4, 4.5, 5.3–5.5 and section 7). */
 final class ResourceGuardTest extends TestCase
 {
     private const API = 'https://shop.example/api/orders';
@@ -34,159 +33,184 @@ final class ResourceGuardTest extends TestCase
         $this->agent->publish($this->company->http);
     }
 
-    public function testAcceptsADpopTokenWithAMatchingProof(): void
+    public function testASignedOutRequestStartsASessionAndTheNextContinuesIt(): void
     {
-        $token = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'access_token');
+        $first = $this->authenticate($this->company->request($this->agent, 'GET', self::API));
+        $second = $this->authenticate($this->company->request($this->agent, 'GET', self::API));
 
-        $context = $this->company->server->resourceGuard()->authenticate($this->apiRequest($token), self::API);
-
-        self::assertSame('usr_1', $context->userId);
-        self::assertSame($this->agent->clientId, $context->clientId);
-        self::assertFalse($context->isSignedIn());
+        self::assertSame(Session::keyFor($this->agent->clientId, PersonalAgent::SID, PersonalAgent::USER), $first->sessionKey);
+        self::assertSame($first->sessionKey, $second->sessionKey);
+        self::assertSame(PersonalAgent::SID, $first->sid);
+        self::assertSame(PersonalAgent::USER, $first->userId);
+        self::assertFalse($first->isSignedIn());
+        self::assertSame([], $first->scopes);
+        self::assertNotNull($this->company->storage->findSession($first->sessionKey));
     }
 
-    public function testRefusesAProofFromAnotherKey(): void
+    public function testASessionIsNamedByClientSidAndUser(): void
     {
-        $token = TestCompany::text($this->company->startSession($this->agent), 'access_token');
-        $request = $this->apiRequest($token, key: KeyPair::ec());
+        $one = $this->authenticate($this->company->request($this->agent, 'GET', self::API));
+        $otherUser = $this->authenticate($this->company->request($this->agent, 'GET', self::API, claims: ['sub' => 'usr_other']));
+        $otherSid = $this->authenticate($this->company->request($this->agent, 'GET', self::API, claims: ['sid' => 'another_sid']));
 
-        $error = $this->refused($request);
-        self::assertSame('invalid_dpop_proof', $error->error);
-        self::assertSame(401, $error->status);
+        self::assertNotSame($one->sessionKey, $otherUser->sessionKey, 'a known sid with another User ID names a different Session (5.3)');
+        self::assertNotSame($one->sessionKey, $otherSid->sessionKey);
     }
 
-    public function testRefusesAProofForAnotherToken(): void
+    public function testVersionAndSessionHeaderAreRequired(): void
     {
-        $token = TestCompany::text($this->company->startSession($this->agent), 'access_token');
-        $request = $this->apiRequest($token, ath: Base64Url::encode(hash('sha256', 'other', true)));
+        $request = $this->company->request($this->agent, 'GET', self::API);
 
-        self::assertSame('invalid_dpop_proof', $this->refused($request)->error);
+        $this->assertError('version_unsupported', 400, $request->withoutHeader(ProtocolVersion::HEADER));
+        $this->assertError('version_unsupported', 400, $request->withHeader(ProtocolVersion::HEADER, '0.2'));
+        $this->assertError('invalid_session', 400, $request->withoutHeader('Poppy-Session'));
     }
 
-    public function testRefusesADpopTokenSentAsBearer(): void
+    public function testASignedInRequestCarriesTheAccountAndScopes(): void
     {
-        $token = TestCompany::text($this->company->startSession($this->agent), 'access_token');
-        $request = $this->apiRequest($token)->withHeader('Authorization', 'Bearer ' . $token);
+        $tokens = $this->company->signIn($this->agent, ['orders:read', 'addresses']);
+        $context = $this->authenticate($this->company->request($this->agent, 'POST', self::API, TestCompany::text($tokens, 'access_token')));
 
-        self::assertSame('invalid_token', $this->refused($request)->error);
+        self::assertTrue($context->isSignedIn());
+        self::assertSame('customer-42', $context->accountId);
+        self::assertSame(['orders:read', 'addresses'], $context->scopes);
+        self::assertNotNull($context->refreshTokenId);
+        self::assertSame('customer-42', $context->requireScopes('orders:read'));
     }
 
-    public function testRefusesATokenInTheQueryString(): void
+    public function testScopesAreEnforced(): void
     {
-        $token = TestCompany::text($this->company->startSession($this->agent), 'access_token');
-        $request = (new ServerRequest('GET', self::API . '?access_token=' . $token))->withQueryParams(['access_token' => $token]);
+        $tokens = $this->company->signIn($this->agent, ['orders:read']);
+        $signedIn = $this->authenticate($this->company->request($this->agent, 'POST', self::API, TestCompany::text($tokens, 'access_token')));
+        $signedOut = $this->authenticate($this->company->request($this->agent, 'POST', self::API, claims: ['sid' => 'signed_out']));
 
-        self::assertSame('invalid_token', $this->refused($request)->error);
-    }
-
-    public function testABearerTokenWorksOnlyAtItsMcpServer(): void
-    {
-        $session = $this->company->startSession($this->agent, 'usr_1');
-        $bearer = TestCompany::text(TestCompany::json($this->company->token($this->agent, [
-            'grant_type' => TokenEndpoint::GRANT_JWT_BEARER,
-            'assertion' => $this->agent->sessionAssertion(TestCompany::ISSUER, 'usr_1', $this->company->clock->now()),
-            'session_id' => TestCompany::text($session, 'session_id'),
-            'resource' => TestCompany::MCP,
-        ], dpop: false)), 'access_token');
-
-        $guard = $this->company->server->resourceGuard();
-        $atMcp = (new ServerRequest('POST', TestCompany::MCP))->withHeader('Authorization', 'Bearer ' . $bearer);
-        self::assertSame('usr_1', $guard->authenticate($atMcp, TestCompany::MCP, TestCompany::MCP, mcp: true)->userId);
-
-        $elsewhere = (new ServerRequest('POST', TestCompany::MCP . '/other'))->withHeader('Authorization', 'Bearer ' . $bearer);
-        $this->expectException(PoppyError::class);
-        $guard->authenticate($elsewhere, TestCompany::MCP . '/other', TestCompany::MCP . '/other', mcp: true);
-    }
-
-    public function testATokenWithoutResourceIsRefusedAtAnMcpServer(): void
-    {
-        $token = TestCompany::text($this->company->startSession($this->agent), 'access_token');
-        $request = $this->apiRequest($token, url: TestCompany::DPOP_MCP);
-
-        $this->expectException(PoppyError::class);
-        $this->company->server->resourceGuard()->authenticate($request, TestCompany::DPOP_MCP, TestCompany::DPOP_MCP, mcp: true);
-    }
-
-    public function testSignOutTakesEffectOnTheNextRequest(): void
-    {
-        $session = $this->company->startSession($this->agent, 'usr_1');
-        $verifier = Base64Url::encode(random_bytes(32));
-        $signIn = $this->company->server->directSignIn();
-        $redirect = $signIn->approve($signIn->validate([
-            'response_type' => 'code',
-            'client_id' => $this->agent->clientId,
-            'redirect_uri' => $this->agent->redirectUri,
-            'scope' => 'poppy:read',
-            'code_challenge' => Base64Url::encode(hash('sha256', $verifier, true)),
-            'code_challenge_method' => 'S256',
-        ]), 'account-A', ['poppy:read']);
-        parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
-
-        $signedIn = TestCompany::json($this->company->token($this->agent, [
-            'grant_type' => 'authorization_code',
-            'code' => is_string($query['code'] ?? null) ? $query['code'] : '',
-            'redirect_uri' => $this->agent->redirectUri,
-            'code_verifier' => $verifier,
-            'session_id' => TestCompany::text($session, 'session_id'),
-        ]));
-        $token = TestCompany::text($signedIn, 'access_token');
-
-        $guard = $this->company->server->resourceGuard();
-        $context = $guard->authenticate($this->apiRequest($token), self::API);
-        self::assertSame('account-A', $context->requireScopes('poppy:read'));
-
-        $accountToken = $this->company->storage->findAccountTokenByHash(hash('sha256', TestCompany::text($signedIn, 'refresh_token')));
-        self::assertNotNull($accountToken);
-        $this->company->server->disconnector()->revoke($accountToken);
-
-        $after = $guard->authenticate($this->apiRequest($token), self::API);
-        self::assertFalse($after->isSignedIn(), 'the same token is now handled as signed out');
-
+        $this->assertThrows('insufficient_scope', 403, static fn () => $signedIn->requireScopes('orders:read', 'orders:write'));
         try {
-            $after->requireScopes('poppy:read');
-            self::fail('expected sign_in_required');
+            $signedOut->requireScopes('orders:write');
+            self::fail('a signed-out request has no account');
         } catch (PoppyError $error) {
-            self::assertSame('sign_in_required', $error->error);
-            self::assertSame(403, $error->status);
+            self::assertSame(401, $error->status);
+            self::assertFalse($error->hasCode(), 'a challenge without an error code (section 7)');
+            self::assertSame('orders:write', $error->extra['scope']);
         }
     }
 
-    public function testInsufficientScopeNamesTheScopes(): void
+    public function testDpopTokensNeedTheirProofAndScheme(): void
     {
-        $error = PoppyError::insufficientScope(['poppy:read', 'poppy:write']);
+        $token = TestCompany::text($this->company->signIn($this->agent), 'access_token');
+        $request = fn (): ServerRequestInterface => $this->company->request($this->agent, 'GET', self::API, $token);
 
-        self::assertSame(
-            'DPoP error="insufficient_scope", error_description="The token lacks required scopes.", scope="poppy:read poppy:write", algs="ES256"',
-            Challenge::header($error, ['ES256']),
-        );
+        $this->assertError('invalid_dpop_proof', 401, $request()->withoutHeader('DPoP'));
+        $this->assertError('invalid_token', 401, $request()->withHeader('Authorization', 'Bearer ' . $token));
+        $this->assertError('invalid_dpop_proof', 401, $request()->withHeader('DPoP', $this->agent->dpopProof('GET', self::API, $this->company->clock->now(), $token, key: KeyPair::ec())));
     }
 
-    public function testMcpChallengesNameBothSchemesAndTheMetadata(): void
+    public function testATokenWorksOnlyAtItsResource(): void
     {
-        $header = Challenge::header(PoppyError::invalidToken(), ['ES256'], dpop: true, bearer: true, resourceMetadata: 'https://shop.example/.well-known/oauth-protected-resource/mcp');
+        $bearer = TestCompany::text($this->company->signIn($this->agent, extra: ['resource' => TestCompany::MCP]), 'access_token');
+        $default = TestCompany::text($this->company->signIn($this->agent), 'access_token');
 
-        self::assertStringStartsWith('DPoP error="invalid_token"', $header);
-        self::assertStringContainsString(', Bearer error="invalid_token"', $header);
-        self::assertSame(2, substr_count($header, 'resource_metadata="https://shop.example/.well-known/oauth-protected-resource/mcp"'));
+        $context = $this->company->server->resourceGuard()->authenticate($this->company->request($this->agent, 'POST', TestCompany::MCP, $bearer, 'Bearer'), TestCompany::MCP, TestCompany::MCP);
+        self::assertSame('customer-42', $context->accountId);
+
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'POST', self::API, $bearer, 'Bearer'), 'a Bearer token for an MCP server is refused elsewhere');
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'POST', TestCompany::DPOP_MCP, $bearer, 'Bearer'), resource: TestCompany::DPOP_MCP);
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'POST', TestCompany::MCP, $default), resource: TestCompany::MCP);
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'POST', TestCompany::MCP, $bearer, 'DPoP'), resource: TestCompany::MCP);
     }
 
-    private function apiRequest(string $token, string $url = self::API, ?KeyPair $key = null, ?string $ath = null): ServerRequestInterface
+    public function testUnknownExpiredAndMalformedTokensAreInvalidToken(): void
     {
-        $overrides = $ath !== null ? ['ath' => $ath] : [];
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'GET', self::API, 'pat_unknown'));
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'GET', self::API)->withHeader('Authorization', 'Basic abc'));
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'GET', self::API)->withAddedHeader('Authorization', 'DPoP a')->withAddedHeader('Authorization', 'DPoP b'));
 
-        return (new ServerRequest('GET', $url))
-            ->withHeader('Authorization', 'DPoP ' . $token)
-            ->withHeader('DPoP', $this->agent->dpopProof('GET', $url, $this->company->clock->now(), $token, $overrides, $key));
+        $token = TestCompany::text($this->company->signIn($this->agent), 'access_token');
+        $this->company->clock->advance(3600);
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'GET', self::API, $token));
     }
 
-    private function refused(ServerRequestInterface $request): PoppyError
+    public function testRevokingTheRefreshTokenEndsItsAccessTokensAtOnce(): void
+    {
+        $tokens = $this->company->signIn($this->agent);
+        $access = TestCompany::text($tokens, 'access_token');
+        $this->authenticate($this->company->request($this->agent, 'GET', self::API, $access));
+
+        $revoke = $this->company->server->revocationEndpoint()->handle(TestCompany::form(
+            $this->company->configuration->endpoints->revocation,
+            ['token' => TestCompany::text($tokens, 'refresh_token'), 'token_type_hint' => 'refresh_token'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $this->company->clock->now()),
+        ));
+        self::assertSame(200, $revoke->getStatusCode());
+
+        $this->assertError('invalid_token', 401, $this->company->request($this->agent, 'GET', self::API, $access));
+        self::assertFalse($this->authenticate($this->company->request($this->agent, 'GET', self::API))->isSignedIn(), 'the Session continues signed out (5.5)');
+    }
+
+    public function testATokenIssuedToAnotherClientIsRefused(): void
+    {
+        $other = new PersonalAgent('https://other.example/agent.json', 'https://other.example/jwks.json', 'https://other.example/cb');
+        $other->publish($this->company->http);
+        $token = TestCompany::text($this->company->signIn($other), 'access_token');
+        $this->agent->dpopKey = $other->dpopKey;
+
+        $this->assertError('invalid_session', 400, $this->company->request($this->agent, 'GET', self::API, $token));
+    }
+
+    public function testASecondAccountEndsTheSession(): void
+    {
+        $first = TestCompany::text($this->company->signIn($this->agent, account: 'customer-42'), 'access_token');
+        $second = TestCompany::text($this->company->signIn($this->agent, account: 'customer-7'), 'access_token');
+
+        $this->authenticate($this->company->request($this->agent, 'GET', self::API, $first));
+        $this->assertError('session_ended', 400, $this->company->request($this->agent, 'GET', self::API, $second));
+        $this->assertError('session_ended', 400, $this->company->request($this->agent, 'GET', self::API), 'an ended Session stays ended (5.5)');
+
+        $fresh = $this->authenticate($this->company->request($this->agent, 'GET', self::API, $second, claims: ['sid' => 'new_session']));
+        self::assertSame('customer-7', $fresh->accountId, 'a new Session takes the other account');
+    }
+
+    public function testAnEndedOrExpiredSessionIsSessionEnded(): void
+    {
+        $context = $this->authenticate($this->company->request($this->agent, 'GET', self::API));
+        $this->company->storage->endSession($context->sessionKey, $this->company->clock->now());
+        $this->assertError('session_ended', 400, $this->company->request($this->agent, 'GET', self::API));
+
+        $other = $this->authenticate($this->company->request($this->agent, 'GET', self::API, claims: ['sid' => 'second']));
+        $this->company->clock->advance($this->company->configuration->sessionLifetime);
+        $this->assertError('session_ended', 400, $this->company->request($this->agent, 'GET', self::API, claims: ['sid' => 'second']));
+        self::assertNotSame($context->sessionKey, $other->sessionKey);
+    }
+
+    public function testTheAgentIdIsFixedWhenTheSessionStarts(): void
+    {
+        $context = $this->authenticate($this->company->request($this->agent, 'GET', self::API, claims: ['agent_id' => 'agt_travel']));
+        self::assertSame('agt_travel', $context->agentId);
+
+        $this->assertError('invalid_session', 400, $this->company->request($this->agent, 'GET', self::API, claims: ['agent_id' => 'agt_shopping']));
+        $this->assertError('invalid_session', 400, $this->company->request($this->agent, 'GET', self::API));
+    }
+
+    private function authenticate(ServerRequestInterface $request, ?string $resource = null): SessionContext
+    {
+        $url = (string) $request->getUri();
+
+        return $this->company->server->resourceGuard()->authenticate($request, $url, $resource);
+    }
+
+    private function assertError(string $code, int $status, ServerRequestInterface $request, string $message = '', ?string $resource = null): void
+    {
+        $this->assertThrows($code, $status, fn () => $this->authenticate($request, $resource), $message);
+    }
+
+    /** @param \Closure(): mixed $call */
+    private function assertThrows(string $code, int $status, \Closure $call, string $message = ''): void
     {
         try {
-            $this->company->server->resourceGuard()->authenticate($request, self::API);
+            $call();
+            self::fail('expected ' . $code . ($message !== '' ? ': ' . $message : ''));
         } catch (PoppyError $error) {
-            return $error;
+            self::assertSame($code, $error->error, $message . ' — ' . $error->getMessage());
+            self::assertSame($status, $error->status);
         }
-
-        self::fail('expected the request to be refused');
     }
 }

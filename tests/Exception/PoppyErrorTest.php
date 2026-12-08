@@ -24,17 +24,17 @@ final class PoppyErrorTest extends TestCase
         yield [PoppyError::invalidTarget('x'), 'invalid_target', 400];
         yield [PoppyError::unsupportedGrantType(), 'unsupported_grant_type', 400];
         yield [PoppyError::invalidSession(), 'invalid_session', 400];
-        yield [PoppyError::accountMismatch(), 'account_mismatch', 400];
         yield [PoppyError::invalidDpopProof('x'), 'invalid_dpop_proof', 400];
         yield [PoppyError::invalidDpopProof('x', 401), 'invalid_dpop_proof', 401];
         yield [PoppyError::useDpopNonce('n'), 'use_dpop_nonce', 400];
-        yield [PoppyError::rateLimited(7), 'rate_limited', 429];
         yield [PoppyError::authorizationPending(), 'authorization_pending', 400];
         yield [PoppyError::slowDown(), 'slow_down', 400];
         yield [PoppyError::accessDenied(), 'access_denied', 400];
         yield [PoppyError::expiredToken(), 'expired_token', 400];
         yield [PoppyError::invalidToken(), 'invalid_token', 401];
-        yield [PoppyError::signInRequired(), 'sign_in_required', 403];
+        yield [PoppyError::invalidSession(), 'invalid_session', 400];
+        yield [PoppyError::sessionEnded(), 'session_ended', 400];
+        yield [PoppyError::versionUnsupported(), 'version_unsupported', 400];
         yield [PoppyError::insufficientScope(['poppy:read']), 'insufficient_scope', 403];
     }
 
@@ -55,5 +55,25 @@ final class PoppyErrorTest extends TestCase
         self::assertSame('poppy:read poppy:write', PoppyError::insufficientScope(['poppy:read', 'poppy:write'])->body()['scope']);
         self::assertSame([], PoppyError::invalidGrant('x')->headers);
         self::assertSame('x', PoppyError::invalidGrant('x')->getMessage());
+    }
+
+    public function testRateLimitsAndSignInChallengesHaveNoErrorCode(): void
+    {
+        $limited = PoppyError::rateLimited(7);
+        self::assertSame(429, $limited->status);
+        self::assertFalse($limited->hasCode(), 'rate_limited was removed in 0.3 (5.6)');
+        self::assertSame([], $limited->body());
+        self::assertFalse($limited->isTokenError());
+
+        $challenge = PoppyError::signInRequired(['orders:read', 'orders:write']);
+        self::assertSame(401, $challenge->status);
+        self::assertFalse($challenge->hasCode(), 'a request without an access token gets a challenge without an error code (section 7)');
+        self::assertSame('orders:read orders:write', $challenge->extra['scope']);
+        self::assertTrue($challenge->isTokenError());
+
+        self::assertTrue(PoppyError::insufficientScope(['a'])->isTokenError());
+        self::assertTrue(PoppyError::invalidToken()->isTokenError());
+        self::assertFalse(PoppyError::invalidSession()->isTokenError(), 'Session errors use 400 and a JSON body (5.3)');
+        self::assertFalse(PoppyError::invalidRequest('x')->isTokenError());
     }
 }

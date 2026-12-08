@@ -10,8 +10,9 @@ namespace Koh\Poppy\Feedback;
 use Koh\Poppy\Exception\PoppyError;
 
 /**
- * A Personal Agent's report of a task the Company does not offer (Poppy 0.2,
- * section 8).
+ * A Personal Agent's report of a task it could not do through the protocol
+ * (Poppy 1.0, 9.3): a short `task` phrase and a `description`. Reports have
+ * no `kind` since 0.3.
  *
  * The text is untrusted and possibly written to mislead. Whoever shows it —
  * an admin grid, a mail, a model summarising a week of reports — must treat
@@ -24,7 +25,6 @@ final readonly class FeedbackReport
     private const MAX_DESCRIPTION = 2000;
 
     private function __construct(
-        public string $kind,
         public string $task,
         public string $description,
     ) {}
@@ -42,12 +42,10 @@ final readonly class FeedbackReport
             throw PoppyError::invalidRequest('The report must be a JSON object.');
         }
 
-        $kind = $data['kind'] ?? null;
         $task = $data['task'] ?? null;
         $description = $data['description'] ?? null;
-        // Kinds this version does not know are accepted (section 8), so later versions can add them.
-        if (!is_string($kind) || $kind === '' || strlen($kind) > 64 || !is_string($task) || !is_string($description)) {
-            throw PoppyError::invalidRequest('kind, task and description are required strings.');
+        if (!is_string($task) || !is_string($description)) {
+            throw PoppyError::invalidRequest('task and description are required strings.');
         }
 
         $task = trim($task);
@@ -59,6 +57,6 @@ final readonly class FeedbackReport
             throw PoppyError::invalidRequest('The report is not valid UTF-8.');
         }
 
-        return new self($kind, $task, $description);
+        return new self($task, $description);
     }
 }

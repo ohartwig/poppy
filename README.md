@@ -6,12 +6,13 @@ SPDX-License-Identifier: MIT
 # koh/poppy
 
 A framework-agnostic PHP server for the
-[Personal Agent Protocol](https://personalagentprotocol.org/docs/0.2/spec)
-(Poppy), draft 0.2: the protocol through which a person's own AI agent works
+[Personal Agent Protocol](https://personalagentprotocol.org/docs/1.0/spec)
+(Poppy), version 1.0: the protocol through which a person's own AI agent works
 with a company on their behalf. The agent discovers what the company offers,
-starts a Session, browses its website and calls its APIs in that Session, and
-signs in to the person's account only when a task needs it — with the person
-approving on the company's own page.
+identifies itself and a pseudonymous User on every request with a Session
+JWT, browses the website and calls its APIs in that Session, and signs in to
+the person's account through plain OAuth only when a task needs it — with the
+person approving on the company's own page.
 
 This package is the company side. It has no framework dependency and no
 global state: it speaks PSR-7, PSR-17, PSR-18 and PSR-20, and leaves storage,
@@ -23,100 +24,112 @@ pages and routing to the integration. Integrations exist for
 
 | Section of the specification | Here |
 |---|---|
-| 3 Discovery | `PoppyDocument` (`/.well-known/poppy.json`) and `AuthorizationServerMetadata` (RFC 8414, with `poppy_domains` for the issuer binding) |
-| 4.1 Agent identity | `ClientMetadataResolver`, `ClientAuthenticator` — client ID metadata documents, `private_key_jwt`, `aud` pinned to the issuer |
-| 4.2 Sessions | `TokenEndpoint`, JWT bearer grant, `session_id`, renewal |
-| 4.3 DPoP | `DpopVerifier` (RFC 9449), Bearer tokens only for MCP servers without DPoP |
-| 4.5 Direct Sign-In | `DirectSignIn` — authorization code with PKCE S256 and RFC 9207 `iss` |
-| 4.6 Device Sign-In | `DeviceAuthorizationEndpoint`, `DeviceVerification` (RFC 8628) |
-| 4.8–4.9 Account Tokens, sign-out | `refresh_token` grant, `RevocationEndpoint`, `AccountDisconnector` |
-| 5 Web browsing | `BrowserSessions` — browser assertions; the integration sets its own cookie |
-| 6 APIs | `ResourceGuard`, `SessionContext`, `Challenge` (`WWW-Authenticate`) |
-| 8 Feedback | `FeedbackEndpoint` |
+| 3 Discovery, 3.2 OAuth server | `PoppyDocument` (`/.well-known/poppy.json`: company-defined `auth.scopes` and `auth.scope_hints`, `auth.disabled`, `web.disabled`, `web.unscoped`, `tasks.endpoint`), `ProtectedResourceMetadata` (RFC 9728, how agents find the issuer), `AuthorizationServerMetadata` (RFC 8414 with `protected_resources`) |
+| 3.4 Versions | `ProtocolVersion` — `Poppy-Version` check, `version_unsupported` |
+| 4.1 Agent identity | `ClientMetadataResolver`, `ClientAuthenticator` — CIMD, `private_key_jwt` with ES256 and PS384, `aud` pinned to the issuer, loopback redirect URIs |
+| 4.2–4.7 OAuth | `DirectSignIn` (PKCE S256, RFC 9207 `iss`, `prompt=consent`), `DeviceAuthorizationEndpoint`, `DeviceVerification`, `TokenEndpoint` (refresh tokens bound to the sign-in's DPoP key, `resource` per RFC 8707), `RevocationEndpoint`, `AccountDisconnector` |
+| 5 Sessions | `SessionJwtVerifier` (`poppy-session+jwt` signed by a delegated key, `poppy-delegation+jwt` from `jwks_uri`), `ResourceGuard`, `SessionContext`, `invalid_session` / `session_ended` |
+| 6 Web browsing | `BrowserSessions` — one-time code, `__Host-` binding cookie, `{endpoint}/authorize`, `poppy:browser-sign-in` |
+| 7 APIs | `ResourceGuard`, `ResourceErrors`, `Challenge` (`WWW-Authenticate`) |
+| 9 Task coverage | `TasksEndpoint`, `TaskCoverage`, `Alternative`, `FeedbackEndpoint` |
 
-Not covered: Mediated Sign-In (4.7), in which the agent sends the person's
-password to the company, and conversations with a Company Agent (section 7).
-A company that offers neither is fully conformant; the discovery document only
-declares what is wired up.
+Not covered: Mediated Sign-In, conversations with a Company Agent (section 8),
+Pushed Authorization Requests and the extensions. A company that offers none
+of them is conformant; the discovery document only declares what is wired up.
 
 ## The checks that matter
 
-- **Issuer binding, both directions.** `poppy.json` names the issuer, and the
-  issuer's metadata lists the domain in `poppy_domains`. The document builder
-  refuses a domain the issuer does not list. The metadata also carries the
-  same binding as `protected_resources`, the form draft 0.3 uses.
-- **Assertions addressed to the issuer.** Client and Session assertions must
-  carry the issuer as a single-string `aud` — never the token endpoint, never
-  an array — live at most five minutes, and carry a `jti` that is accepted
-  once. Browser assertions have their own `typ` and audience, so neither kind
-  passes for the other.
-- **Every token request proves a key.** Session Tokens are bound to the DPoP
-  key of the request that obtained them; proofs are checked for method, URL,
-  age, `ath`, key binding and — at the token endpoint — replay. ES256 is always
-  accepted. Nonces are optional (`TimeSlotNonceSource`).
-- **Bearer only where it cannot be avoided.** A Bearer Session Token exists
-  only for an MCP server that does not verify DPoP, and is accepted at that
-  server's URL and nowhere else.
-- **Sign-out takes effect on the next request.** Whether a request is signed in
-  is read from the Session each time, not from the token, so a revoked Account
-  Token turns every token issued under it into a signed-out one at once.
-- **A Session keeps its account.** Once signed in, a Session can be signed in
-  again only to the same account; anything else is `account_mismatch` and no
-  tokens.
+- **Issuer binding, both directions.** The domain's protected resource
+  metadata names the issuer; the issuer lists `https://{domain}` in
+  `protected_resources`. The document builder refuses a domain the issuer
+  does not list.
+- **Session JWTs, every check, before any claim is used.** Typed
+  `poppy-session+jwt`, signed with ES256 only, by the key the delegation in
+  `poppy_dlg` vouches for, its `kid` that key's thumbprint; `aud` is exactly
+  the issuer; `htm`/`htu` match the request's public URL; `iat` within the
+  window; `ath` matches the access token or is absent; `jti` used once. The
+  delegation is typed `poppy-delegation+jwt`, signed with ES256 or PS384 by
+  the key its `kid` names in the verified `jwks_uri`, from the same
+  `client_id`, unexpired and at most 24 hours long. Every failure is
+  `invalid_session` (HTTP 400). Checks that need no network run first.
+- **PS384.** RSASSA-PSS is verified with phpseclib v3, because ext-openssl
+  cannot verify PSS; everything else stays on openssl and sodium. RSA keys are
+  2048 to 4096 bits. No `none`, no HMAC.
+- **Client assertions addressed to the issuer.** Single-string `aud`, at most
+  five minutes, `jti` accepted once; a Session JWT, delegation or DPoP proof
+  never passes as one.
+- **One account per Session.** A Session is named by `client_id`, `sid` and
+  User ID. A token for a second account ends it with `session_ended`.
+- **Sign-out takes effect on the next request.** Access tokens and joined
+  browsers act for the account only while the refresh token behind them is
+  usable.
+- **Browser join cannot be forced on a victim.** The code is tied to the
+  browser that loaded the page by a `__Host-` `SameSite=Strict` cookie, used
+  up by the first submission, and authorized only by the agent's own request,
+  which is where the access token travels.
 - **Nothing is fetched that should not be.** Client metadata and key sets are
-  fetched over HTTPS on port 443 only, never from loopback, private, link-local
-  or other non-public addresses, never following redirects, and only after
-  every check that needs no network has passed — a blocked or malformed
-  request makes the server send nothing.
-- **No token is stored.** Tokens are random strings; storage sees only their
-  SHA-256 hash.
+  fetched over HTTPS only, never from non-public addresses, never following
+  redirects.
+- **No token is stored.** Tokens and codes are random strings; storage sees
+  only their SHA-256 hash.
 
 ## Usage
 
 ```php
 use Koh\Poppy\Discovery\Api;
 use Koh\Poppy\Discovery\PoppyDocument;
+use Koh\Poppy\Discovery\Scope;
 use Koh\Poppy\PoppyServer;
 use Koh\Poppy\Server\Endpoints;
+use Koh\Poppy\Server\Scopes;
 use Koh\Poppy\Server\ServerConfiguration;
+use Koh\Poppy\Tasks\TaskCoverage;
 
 $configuration = new ServerConfiguration(
     issuer: 'https://shop.example/poppy',
     domains: ['shop.example'],
     endpoints: Endpoints::below('https://shop.example/poppy'),
-    directScopes: ['poppy:read', 'poppy:write'],
-    deviceScopes: ['poppy:read'],
+    scopes: [
+        new Scope('orders:read', 'See your orders. Needed to track one', Scope::CHANGES_NONE, true),
+        new Scope('orders:write', 'Return items and change orders', Scope::CHANGES_IRREVERSIBLE, true),
+        new Scope(Scopes::BROWSER_SIGN_IN, 'Use the website signed in, with the other access you approve'),
+    ],
+    directSignIn: true,
+    deviceSignIn: true,
+    deviceScopes: ['orders:read'],
     apis: [Api::openApi('https://shop.example/openapi.json', 'Orders and returns')],
 );
 
-$server = new PoppyServer(
-    $configuration,
-    $storage,        // PoppyStorage — your persistence
-    $replayGuard,    // ReplayGuard — atomic set-if-absent, e.g. Redis SET NX or a unique key
-    $clientPolicy,   // ClientPolicy — e.g. new ListClientPolicy(block: [...])
-    $jsonFetcher,    // JsonFetcher over a PSR-18 client that does not follow redirects
-    $clock,          // PSR-20
-    $responseFactory,
-    $streamFactory,
-);
+$server = new PoppyServer($configuration, $storage, $replayGuard, $clientPolicy, $jsonFetcher, $clock, $responseFactory, $streamFactory);
 
 // GET /.well-known/poppy.json
-$document = new PoppyDocument('Example Shop', 'shop.example', $configuration, $configuration->apis);
+$document = new PoppyDocument('Example Shop', 'shop.example', $configuration, $configuration->apis,
+    browserSessionEndpoint: 'https://shop.example/poppy/browser-session',
+    tasksEndpoint: 'https://shop.example/poppy/tasks');
 
-// GET /.well-known/oauth-authorization-server/poppy
+// GET /.well-known/oauth-protected-resource and /.well-known/oauth-authorization-server/poppy
+$resource = $server->protectedResourceMetadata('shop.example');
 $metadata = $server->metadata();
 
 // POST /poppy/token, /poppy/revoke, /poppy/device_authorization
 $response = $server->tokenEndpoint()->handle($request);
 
-// An API endpoint
+// An API endpoint: Poppy-Version, Session header, optional access token
 $session = $server->resourceGuard()->authenticate($request, 'https://shop.example/api/orders');
-$accountId = $session->requireScopes('poppy:read');
+$accountId = $session->requireScopes('orders:read');
+// on PoppyError: $server->resourceErrors()->response($error)
+
+// Browser join: GET and POST {endpoint}, POST {endpoint}/authorize
+$browser = $server->browserSessions('https://shop.example/poppy/browser-session');
+
+// GET {tasks.endpoint}, POST {feedback.endpoint}
+$server->tasksEndpoint(new TaskCoverage(feedbackEndpoint: 'https://shop.example/poppy/feedback'));
 ```
 
 The integration provides the pages a person sees — sign-in and consent for
-Direct Sign-In, code entry for Device Sign-In, the account page where Personal
-Agents are disconnected — and calls `DirectSignIn`, `DeviceVerification` and
+Direct Sign-In (always shown, which is what `prompt=consent` asks for), code
+entry for Device Sign-In, the account page where Personal Agents are
+disconnected — and calls `DirectSignIn`, `DeviceVerification` and
 `AccountDisconnector` from them.
 
 ### Storage on Doctrine DBAL
@@ -124,7 +137,10 @@ Agents are disconnected — and calls `DirectSignIn`, `DeviceVerification` and
 `Storage\Dbal\DbalStorage`, `DbalReplayGuard` and `DbalFeedbackSink` implement
 the storage ports on DBAL 3.10 or 4 — the DBAL both Sylius and TYPO3 run on.
 `PoppySchema::addTo($schema, $prefix)` describes the tables, for a Doctrine
-migration or as the source of a TYPO3 `ext_tables.sql`. The single-use
+migration or as the source of a TYPO3 `ext_tables.sql`;
+`PoppySchema::upgradeSql($connection, $prefix)` returns the statements that
+bring an earlier installation up to date, adding tables and columns and
+dropping nothing. The single-use
 operations are atomic in the database itself: the replay guard on a primary
 key, codes and device approvals on the affected-row count of the statement
 that takes them. `SymfonyRateLimiter` adapts `symfony/rate-limiter`.
@@ -134,22 +150,22 @@ that takes them. `SymfonyRateLimiter` adapts `symfony/rate-limiter`.
 - **Replay guard: atomic, shared.** `claim()` must be one set-if-absent
   operation across every worker. Two operations ("exists?", then "store") let
   two parallel requests both accept the same assertion.
-- **Storage: two single-use operations.** `consumeAuthorizationCode()` and
-  `consumeApprovedDeviceAuthorization()` must hand a record out at most once
-  under concurrency.
+- **Storage: single-use operations.** `consumeAuthorizationCode()`,
+  `consumeApprovedDeviceAuthorization()`, `authorizeBrowserJoin()` and
+  `submitBrowserJoin()` must each succeed at most once under concurrency.
 - **Storage: device transitions are conditional.** A pending device
   authorization is written by the poll and by the User's decision at the same
   time. `recordDevicePoll()`, `approveDeviceAuthorization()` and
   `denyDeviceAuthorization()` must each change only their own fields, and only
   while the record is still pending — never write back a record read earlier.
-- **Storage: signing a Session in is conditional.** `signInSession()` must
-  carry the rule that a Session never switches account in its statement
-  (`… WHERE id = ? AND (account_id IS NULL OR account_id = ?)`), because a
-  refresh, a sign-in and a sign-out can meet on one Session.
+- **Storage: Sessions start once and keep their account.** `startSession()`
+  must return the stored Session when a parallel request started it first, and
+  `bindSessionAccount()` must carry the "never switches account" rule in its
+  statement (`… WHERE id = ? AND (account_id IS NULL OR account_id = ?)`).
 - **Storage: a disconnect withdraws approved sign-ins.**
   `cancelApprovedSignIns()` must remove the agent's authorization codes for
   that account and move its approved device authorizations to denied.
-  `AccountDisconnector` calls it before it revokes the Account Tokens, so a
+  `AccountDisconnector` calls it before it revokes the refresh tokens, so a
   sign-in the User approved a minute earlier cannot be exchanged afterwards.
 - **HTTP client: no redirects, address pinning.** `PublicAddressGuard` checks
   the resolved addresses before the request; the HTTP client resolves again.
