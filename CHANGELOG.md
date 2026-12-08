@@ -2,6 +2,20 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [2.0.0](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.5...v2.0.0) (2026-12-08)
+
+### :boom: BREAKING CHANGES
+
+* the public PHP API follows the 1.0 model. ServerConfiguration takes Scope objects and directSignIn/deviceSignIn flags; AccountToken and SessionToken become RefreshToken and AccessToken; PoppyStorage, ResourceGuard, SessionContext, BrowserSessions, FeedbackEndpoint and PoppyDocument changed; the Session and browser assertion verifiers are removed.
+
+### :sparkles: Features
+
+* implement Personal Agent Protocol 1.0 ([c7e9ab6](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/c7e9ab64f56b19e50ff1798c189cd394c2743440))
+
+### :repeat: Chores
+
+* **deps:** update lefthook hook images ([1bf360a](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/1bf360a807c6a54b82f8eb6ab8d8b96bc3514a35))
+
 ## [1.3.5](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.4...v1.3.5) (2026-12-05)
 
 ### :repeat: Chores
