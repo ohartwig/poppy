@@ -2,6 +2,12 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [2.0.1](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.0...v2.0.1) (2026-12-08)
+
+### :repeat: Chores
+
+* declare the optional DBAL Table symbol for the require checker ([4b4bdec](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/4b4bdec2ff2eb69f8fa8bc3df13cddd04dab1e66))
+
 ## [2.0.0](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v1.3.5...v2.0.0) (2026-12-08)
 
 ### :boom: BREAKING CHANGES
