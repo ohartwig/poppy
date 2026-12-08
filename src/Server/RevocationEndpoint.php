@@ -14,10 +14,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Sign-out: revokes an Account Token (RFC 7009, Poppy 0.2 4.9).
- *
- * Every Session signed in under the token is signed out and continues signed
- * out. RFC 7009 §2.2 answers 200 for an unknown token as well, so a revocation
+ * Revokes a refresh token (RFC 7009, Poppy 1.0 4.6). Revoking every refresh
+ * token a Personal Agent holds for an account signs it out (5.5): the access
+ * tokens issued under them stop working on their next request, and the
+ * Sessions continue signed out. RFC 7009 §2.2 answers 200 for an unknown token as well, so a revocation
  * request reveals nothing about which tokens exist; a token that belongs to
  * another Personal Agent is treated as unknown for the same reason.
  */
@@ -40,7 +40,7 @@ final readonly class RevocationEndpoint
 
             $parameters = FormParameters::from($request);
 
-            $retryAfter = $this->rateLimiter->hit('revoke', $parameters['client_id'] ?? 'unidentified');
+            $retryAfter = $this->rateLimiter->hit('revoke', is_string($parameters['client_id'] ?? null) ? $parameters['client_id'] : 'unidentified');
             if ($retryAfter !== null) {
                 throw PoppyError::rateLimited($retryAfter);
             }
@@ -52,7 +52,7 @@ final readonly class RevocationEndpoint
                 throw PoppyError::invalidRequest('token is required');
             }
 
-            $token = $this->storage->findAccountTokenByHash(Secrets::hash($value));
+            $token = $this->storage->findRefreshTokenByHash(Secrets::hash($value));
             if ($token !== null && hash_equals($token->clientId, $client->clientId()) && $token->revokedAt === null) {
                 $this->disconnector->revoke($token);
             }

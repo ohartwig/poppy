@@ -22,6 +22,9 @@ use Koh\Poppy\Jose\JwkSet;
  */
 final class JwtChecks
 {
+    /** JWT types that are never a client assertion: each has a purpose of its own. */
+    public const FOREIGN_TYPES = ['poppy-session+jwt', 'poppy-delegation+jwt', 'dpop+jwt', 'poppy-browser+jwt'];
+
     /** Clock difference tolerated between the Personal Agent and this server. */
     public const LEEWAY = 30;
 
@@ -43,7 +46,7 @@ final class JwtChecks
 
     /**
      * `aud` must be the expected value as a single string. An array is refused
-     * even when it holds only that value (Poppy 0.2, 4.1 and 4.2).
+     * even when it holds only that value (Poppy 1.0, 4.1 and 10.4).
      */
     public static function audience(Jws $jws, string $expected): ?string
     {

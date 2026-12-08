@@ -49,6 +49,15 @@ final readonly class JsonResponder
         // No WWW-Authenticate on invalid_client: RFC 6749 §5.2 asks for it only
         // when the client authenticated through the Authorization header, and
         // a client assertion travels in the body.
+        if (!$error->hasCode()) {
+            $response = $this->empty($error->status);
+            foreach ($error->headers as $name => $value) {
+                $response = $response->withHeader($name, $value);
+            }
+
+            return $response;
+        }
+
         return $this->json($error->body(), $error->status, $error->headers);
     }
 

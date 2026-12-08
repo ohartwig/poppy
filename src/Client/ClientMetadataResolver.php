@@ -17,9 +17,10 @@ use Koh\Poppy\Jose\JwkSet;
 /**
  * Fetches and checks a Personal Agent's client metadata document and key set.
  *
- * The rules are those of Poppy 0.2, 4.1: the document's `client_id` equals the
+ * The rules are those of Poppy 1.0, 4.1: the document's `client_id` equals the
  * URL it came from, `jwks_uri` and every redirect URI are HTTPS on the same
- * domain as the `client_id`, and the agent authenticates with
+ * domain as the `client_id` — or, for a redirect URI, a loopback URI of an app
+ * on the User's computer (RFC 8252 §7.3) — and the agent authenticates with
  * `private_key_jwt`. "Same domain" is read as the client_id's host or a
  * subdomain of it — the reading that never lets a document point at a host its
  * publisher may not control.
@@ -64,8 +65,9 @@ final readonly class ClientMetadataResolver
             throw InvalidClientMetadata::because('redirect_uris must be a list');
         }
         foreach ($redirectUris as $redirectUri) {
-            if (!is_string($redirectUri) || !Url::isHttps($redirectUri) || !Url::isOnDomain($redirectUri, $clientHost)) {
-                throw InvalidClientMetadata::because('every redirect URI must be an HTTPS URL on the client_id\'s domain');
+            $onDomain = is_string($redirectUri) && Url::isHttps($redirectUri) && Url::isOnDomain($redirectUri, $clientHost);
+            if (!$onDomain && !(is_string($redirectUri) && Url::loopbackWithoutPort($redirectUri) !== null)) {
+                throw InvalidClientMetadata::because('every redirect URI must be an HTTPS URL on the client_id\'s domain, or a loopback URI');
             }
         }
 
@@ -77,16 +79,6 @@ final readonly class ClientMetadataResolver
         $clientName = $document['client_name'] ?? null;
         $clientName = is_string($clientName) && trim($clientName) !== '' ? mb_substr(trim($clientName), 0, 100) : null;
 
-        $extensions = [];
-        $declared = $document['extensions'] ?? [];
-        if (is_array($declared)) {
-            foreach ($declared as $name => $extension) {
-                if (is_string($name) && is_array($extension)) {
-                    $extensions[$name] = $extension;
-                }
-            }
-        }
-
         try {
             $keys = JwkSet::fromArray($this->fetcher->fetch($jwksUri));
         } catch (FetchFailed $exception) {
@@ -96,6 +88,6 @@ final readonly class ClientMetadataResolver
         }
 
         /** @var list<string> $redirectUris */
-        return new ClientMetadata($clientId, $clientName, $logoUri, $jwksUri, $redirectUris, $extensions, $keys);
+        return new ClientMetadata($clientId, $clientName, $logoUri, $jwksUri, $redirectUris, $keys);
     }
 }

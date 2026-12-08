@@ -53,13 +53,11 @@ final class EndpointEdgeCasesTest extends TestCase
 
     public function testMissingGrantParameters(): void
     {
-        $session = TestCompany::text($this->company->startSession($this->agent), 'session_id');
         foreach ([
-            [['grant_type' => TokenEndpoint::GRANT_JWT_BEARER], 'invalid_grant'],
-            [['grant_type' => 'authorization_code', 'session_id' => $session], 'invalid_grant'],
-            [['grant_type' => 'authorization_code', 'code' => 'x', 'session_id' => $session], 'invalid_request'],
-            [['grant_type' => 'authorization_code', 'code' => 'x', 'redirect_uri' => 'https://agent.example/cb', 'code_verifier' => str_repeat('a', 43)], 'invalid_request'],
-            [['grant_type' => 'authorization_code', 'code' => 'x', 'redirect_uri' => 'https://agent.example/cb', 'code_verifier' => str_repeat('a', 43), 'session_id' => 'ses_unknown'], 'invalid_session'],
+            [['grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion' => 'x'], 'unsupported_grant_type'],
+            [['grant_type' => 'authorization_code'], 'invalid_grant'],
+            [['grant_type' => 'authorization_code', 'code' => 'x'], 'invalid_request'],
+            [['grant_type' => 'authorization_code', 'code' => 'x', 'redirect_uri' => 'https://agent.example/cb', 'code_verifier' => str_repeat('a', 43)], 'invalid_grant'],
             [['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE], 'invalid_grant'],
             [['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => 'pdc_unknown'], 'invalid_grant'],
             [['grant_type' => 'refresh_token'], 'invalid_grant'],
@@ -69,55 +67,9 @@ final class EndpointEdgeCasesTest extends TestCase
         }
     }
 
-    public function testASignedOutTokenCarriesNoScope(): void
+    public function testAnExpiredRefreshTokenIsInvalidGrant(): void
     {
-        $response = $this->company->token($this->agent, [
-            'grant_type' => TokenEndpoint::GRANT_JWT_BEARER,
-            'assertion' => $this->agent->sessionAssertion(TestCompany::ISSUER, 'usr_1', $this->company->clock->now()),
-            'scope' => 'poppy:read',
-        ]);
-
-        self::assertSame('invalid_scope', TestCompany::json($response)['error']);
-    }
-
-    public function testASignedInSessionIsNotRenewedWithTheAssertion(): void
-    {
-        $session = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $this->signIn($session, 'account-A');
-
-        $response = $this->company->token($this->agent, [
-            'grant_type' => TokenEndpoint::GRANT_JWT_BEARER,
-            'assertion' => $this->agent->sessionAssertion(TestCompany::ISSUER, 'usr_1', $this->company->clock->now()),
-            'session_id' => $session,
-        ]);
-
-        self::assertSame('invalid_grant', TestCompany::json($response)['error']);
-    }
-
-    public function testAnAccountTokenCanSignInAnExistingSessionOfTheSameAccountOnly(): void
-    {
-        $first = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $accountA = $this->signIn($first, 'account-A');
-
-        $second = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $signedIn = TestCompany::json($this->company->token($this->agent, ['grant_type' => 'refresh_token', 'refresh_token' => $accountA, 'session_id' => $second]));
-        self::assertTrue($signedIn['signed_in']);
-        self::assertSame($second, $signedIn['session_id']);
-
-        $third = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $accountB = $this->signIn($third, 'account-B');
-        $mismatch = $this->company->token($this->agent, ['grant_type' => 'refresh_token', 'refresh_token' => $accountB, 'session_id' => $second]);
-        self::assertSame('account_mismatch', TestCompany::json($mismatch)['error']);
-
-        $otherUser = TestCompany::text($this->company->startSession($this->agent, 'usr_2'), 'session_id');
-        $wrongUser = $this->company->token($this->agent, ['grant_type' => 'refresh_token', 'refresh_token' => $accountA, 'session_id' => $otherUser]);
-        self::assertSame('invalid_session', TestCompany::json($wrongUser)['error']);
-    }
-
-    public function testAnExpiredAccountTokenIsInvalidGrant(): void
-    {
-        $session = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $accountToken = $this->signIn($session, 'account-A');
+        $accountToken = $this->signIn('account-A');
         $this->company->clock->advance(7776000);
 
         self::assertSame('invalid_grant', TestCompany::json($this->company->token($this->agent, ['grant_type' => 'refresh_token', 'refresh_token' => $accountToken]))['error']);
@@ -125,16 +77,15 @@ final class EndpointEdgeCasesTest extends TestCase
 
     public function testCodesExpireAndAreBoundToTheirRedirectUri(): void
     {
-        $session = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
 
         [$code, $verifier] = $this->code();
         $this->company->clock->advance(120);
-        $expired = $this->company->token($this->agent, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier, 'session_id' => $session]);
+        $expired = $this->company->token($this->agent, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier]);
         self::assertSame('invalid_grant', TestCompany::json($expired)['error']);
 
         [$code, $verifier] = $this->code();
         $this->company->clock->advance(119);
-        $elsewhere = $this->company->token($this->agent, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri . '/x', 'code_verifier' => $verifier, 'session_id' => $session]);
+        $elsewhere = $this->company->token($this->agent, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri . '/x', 'code_verifier' => $verifier]);
         self::assertSame('invalid_grant', TestCompany::json($elsewhere)['error']);
     }
 
@@ -142,31 +93,17 @@ final class EndpointEdgeCasesTest extends TestCase
     {
         $thief = new PersonalAgent('https://thief.example/agent.json', 'https://thief.example/jwks.json', 'https://agent.example/oauth/callback');
         $thief->publish($this->company->http, ['redirect_uris' => []]);
-        $session = TestCompany::text($this->company->startSession($thief, 'usr_1'), 'session_id');
         [$code, $verifier] = $this->code();
 
-        $response = $this->company->token($thief, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier, 'session_id' => $session]);
+        $response = $this->company->token($thief, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier]);
 
         self::assertSame('invalid_grant', TestCompany::json($response)['error']);
     }
 
-    public function testACodeForAnotherAgentsSessionIsInvalidSession(): void
-    {
-        $other = new PersonalAgent('https://other.example/agent.json', 'https://other.example/jwks.json', 'https://other.example/cb');
-        $other->publish($this->company->http);
-        $foreignSession = TestCompany::text($this->company->startSession($other, 'usr_1'), 'session_id');
-        [$code, $verifier] = $this->code();
-
-        $response = $this->company->token($this->agent, ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier, 'session_id' => $foreignSession]);
-
-        self::assertSame('invalid_session', TestCompany::json($response)['error']);
-    }
-
     public function testDevicePollingIntervalAndExpiry(): void
     {
-        $session = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
         $device = $this->device();
-        $poll = fn (): string => TestCompany::text(TestCompany::json($this->company->token($this->agent, ['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => $device, 'session_id' => $session])) + ['error' => 'tokens'], 'error');
+        $poll = fn (): string => TestCompany::text(TestCompany::json($this->company->token($this->agent, ['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => $device])) + ['error' => 'tokens'], 'error');
 
         self::assertSame('authorization_pending', $poll());
         $this->company->clock->advance(4);
@@ -185,25 +122,10 @@ final class EndpointEdgeCasesTest extends TestCase
         $device = $this->device();
         $other = new PersonalAgent('https://other.example/agent.json', 'https://other.example/jwks.json', 'https://other.example/cb');
         $other->publish($this->company->http);
-        $session = TestCompany::text($this->company->startSession($other, 'usr_1'), 'session_id');
 
-        $response = $this->company->token($other, ['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => $device, 'session_id' => $session]);
+        $response = $this->company->token($other, ['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => $device]);
 
         self::assertSame('invalid_grant', TestCompany::json($response)['error']);
-    }
-
-    public function testDeviceSignInIntoAnotherAccountIsAccountMismatchAndConsumesTheCode(): void
-    {
-        $session = TestCompany::text($this->company->startSession($this->agent, 'usr_1'), 'session_id');
-        $this->signIn($session, 'account-A');
-        $device = $this->device();
-        $found = $this->company->server->deviceVerification()->find($this->userCodeOf($device));
-        self::assertNotNull($found);
-        $this->company->server->deviceVerification()->approve($found[0], 'account-B', ['poppy:read']);
-
-        $poll = fn (): array => TestCompany::json($this->company->token($this->agent, ['grant_type' => TokenEndpoint::GRANT_DEVICE_CODE, 'device_code' => $device, 'session_id' => $session]));
-        self::assertSame('account_mismatch', $poll()['error']);
-        self::assertSame('invalid_grant', $poll()['error']);
     }
 
     public function testApprovingNoScopeDeclines(): void
@@ -212,7 +134,7 @@ final class EndpointEdgeCasesTest extends TestCase
         $verification = $this->company->server->deviceVerification();
         $found = $verification->find($this->userCodeOf($device));
         self::assertNotNull($found);
-        $verification->approve($found[0], 'account-A', ['poppy:write']);
+        $verification->approve($found[0], 'account-A', ['orders:write']);
 
         self::assertNull($verification->find($this->userCodeOf($device)), 'no longer pending');
         $stored = $this->company->storage->findDeviceAuthorization(hash('sha256', $device));
@@ -228,12 +150,12 @@ final class EndpointEdgeCasesTest extends TestCase
         self::assertNull($this->company->server->deviceVerification()->find($this->userCodeOf($device)));
     }
 
-    public function testDeviceSignInIsOffWithoutDeviceScopes(): void
+    public function testSignInIsOffWhenTheCompanyOffersNone(): void
     {
-        $company = $this->companyWith(new ServerConfiguration(TestCompany::ISSUER, ['shop.example'], Endpoints::below(TestCompany::ISSUER)));
+        $company = $this->companyWith(TestCompany::configuration(directSignIn: false, deviceSignIn: false));
         $this->agent->publish($company->http);
 
-        $response = $company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/device_authorization', ['scope' => 'poppy:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $company->clock->now())));
+        $response = $company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/device_authorization', ['scope' => 'orders:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $company->clock->now())));
 
         self::assertSame('unsupported_grant_type', TestCompany::json($response)['error']);
         $this->expectException(AuthorizationError::class);
@@ -259,12 +181,12 @@ final class EndpointEdgeCasesTest extends TestCase
 
         $token = $company->server->tokenEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/token', $this->agent->clientAuthentication(TestCompany::ISSUER, $now)));
         $revoke = $company->server->revocationEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/revoke', ['token' => 'x'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $now)));
-        $device = $company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/device_authorization', ['scope' => 'poppy:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $now)));
+        $device = $company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(TestCompany::ISSUER . '/device_authorization', ['scope' => 'orders:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $now)));
 
         foreach ([$token, $revoke, $device] as $response) {
             self::assertSame(429, $response->getStatusCode());
             self::assertSame('30', $response->getHeaderLine('Retry-After'));
-            self::assertSame('rate_limited', TestCompany::json($response)['error']);
+            self::assertSame('', (string) $response->getBody(), 'no rate_limited body since 0.3 (5.6)');
         }
         self::assertSame(['token:' . $this->agent->clientId, 'revoke:' . $this->agent->clientId, 'device:' . $this->agent->clientId], $limiter->hits);
         self::assertSame([], $company->http->requested, 'nothing is fetched for a limited request');
@@ -276,14 +198,27 @@ final class EndpointEdgeCasesTest extends TestCase
         $this->agent->publish($company->http);
         $now = $company->clock->now();
         $endpoint = TestCompany::ISSUER . '/token';
-        $parameters = ['grant_type' => TokenEndpoint::GRANT_JWT_BEARER, 'assertion' => $this->agent->sessionAssertion(TestCompany::ISSUER, 'usr_1', $now)];
+        $parameters = ['grant_type' => 'refresh_token', 'refresh_token' => 'prt_unknown'];
 
         $first = $company->server->tokenEndpoint()->handle(TestCompany::form($endpoint, $parameters + $this->agent->clientAuthentication(TestCompany::ISSUER, $now), $this->agent->dpopProof('POST', $endpoint, $now)));
         self::assertSame('use_dpop_nonce', TestCompany::json($first)['error']);
         $nonce = $first->getHeaderLine('DPoP-Nonce');
         self::assertNotSame('', $nonce);
 
-        $parameters['assertion'] = $this->agent->sessionAssertion(TestCompany::ISSUER, 'usr_1', $now);
+        $verifier = str_repeat('v', 43);
+        $signIn = $company->server->directSignIn();
+        $redirect = $signIn->approve($signIn->validate([
+            'response_type' => 'code',
+            'client_id' => $this->agent->clientId,
+            'redirect_uri' => $this->agent->redirectUri,
+            'scope' => 'orders:read',
+            'code_challenge' => Base64Url::encode(hash('sha256', $verifier, true)),
+            'code_challenge_method' => 'S256',
+        ]), 'account-A', ['orders:read']);
+        parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
+        $code = $query['code'] ?? null;
+        \assert(is_string($code));
+        $parameters = ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $this->agent->redirectUri, 'code_verifier' => $verifier];
         $second = $company->server->tokenEndpoint()->handle(TestCompany::form($endpoint, $parameters + $this->agent->clientAuthentication(TestCompany::ISSUER, $now), $this->agent->dpopProof('POST', $endpoint, $now, null, ['nonce' => $nonce])));
         self::assertSame(200, $second->getStatusCode(), (string) $second->getBody());
         self::assertSame($nonce, $second->getHeaderLine('DPoP-Nonce'));
@@ -296,14 +231,14 @@ final class EndpointEdgeCasesTest extends TestCase
             'response_type' => 'code',
             'client_id' => $this->agent->clientId,
             'redirect_uri' => $this->agent->redirectUri,
-            'scope' => 'poppy:read',
+            'scope' => 'orders:read',
             'code_challenge' => Base64Url::encode(hash('sha256', str_repeat('v', 43), true)),
             'code_challenge_method' => 'S256',
         ];
 
         $request = $signIn->validate($valid);
         self::assertNull($request->state, 'no state is fine');
-        self::assertSame(['poppy:read'], $request->scopes);
+        self::assertSame(['orders:read'], $request->scopes);
 
         foreach ([
             [['client_id' => 'http://agent.example/agent.json'], false],
@@ -313,7 +248,7 @@ final class EndpointEdgeCasesTest extends TestCase
             [['response_type' => 'token'], true],
             [['code_challenge' => 'short'], true],
             [['code_challenge' => null], true],
-            [['scope' => 'poppy:admin'], true],
+            [['scope' => 'orders:admin'], true],
             [['scope' => ''], true],
         ] as [$override, $redirects]) {
             try {
@@ -332,14 +267,14 @@ final class EndpointEdgeCasesTest extends TestCase
             'response_type' => 'code',
             'client_id' => $this->agent->clientId,
             'redirect_uri' => $this->agent->redirectUri,
-            'scope' => 'poppy:read',
+            'scope' => 'orders:read',
             'state' => 'a b',
             'code_challenge' => Base64Url::encode(hash('sha256', str_repeat('v', 43), true)),
             'code_challenge_method' => 'S256',
         ]);
 
         self::assertSame($this->agent->redirectUri . '?error=access_denied&state=a%20b&iss=' . rawurlencode(TestCompany::ISSUER), $signIn->deny($request));
-        self::assertSame($signIn->deny($request), $signIn->approve($request, 'account-A', ['poppy:write']), 'approving nothing requested is declining');
+        self::assertSame($signIn->deny($request), $signIn->approve($request, 'account-A', ['orders:write']), 'approving nothing requested is declining');
     }
 
     /** @return array{string, string} */
@@ -351,17 +286,17 @@ final class EndpointEdgeCasesTest extends TestCase
             'response_type' => 'code',
             'client_id' => $this->agent->clientId,
             'redirect_uri' => $this->agent->redirectUri,
-            'scope' => 'poppy:read',
+            'scope' => 'orders:read',
             'code_challenge' => Base64Url::encode(hash('sha256', $verifier, true)),
             'code_challenge_method' => 'S256',
-        ]), $account, ['poppy:read']);
+        ]), $account, ['orders:read']);
         parse_str((string) parse_url($redirect, PHP_URL_QUERY), $query);
         \assert(is_string($query['code'] ?? null));
 
         return [$query['code'], $verifier];
     }
 
-    private function signIn(string $session, string $account): string
+    private function signIn(string $account): string
     {
         [$code, $verifier] = $this->code($account);
 
@@ -370,7 +305,6 @@ final class EndpointEdgeCasesTest extends TestCase
             'code' => $code,
             'redirect_uri' => $this->agent->redirectUri,
             'code_verifier' => $verifier,
-            'session_id' => $session,
         ])), 'refresh_token');
     }
 
@@ -378,7 +312,7 @@ final class EndpointEdgeCasesTest extends TestCase
     {
         return TestCompany::text(TestCompany::json($this->company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(
             $this->company->configuration->endpoints->deviceAuthorization,
-            ['scope' => 'poppy:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $this->company->clock->now()),
+            ['scope' => 'orders:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $this->company->clock->now()),
         ))), 'device_code');
     }
 

@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Koh\Poppy\Server\Model;
 
 /**
- * A Device Sign-In in progress (RFC 8628, Poppy 0.2 4.6).
+ * A Device Sign-In in progress (RFC 8628, Poppy 1.0 4.3).
  *
  * The device code is the Personal Agent's secret and is stored as a hash. The
  * user code is shown to the User and typed in by hand, so it is stored as is

@@ -8,21 +8,32 @@ declare(strict_types=1);
 namespace Koh\Poppy\Discovery;
 
 use Koh\Poppy\Http\Url;
+use Koh\Poppy\Server\Scopes;
 use Koh\Poppy\Server\ServerConfiguration;
+use Koh\Poppy\Session\ProtocolVersion;
 
 /**
- * `/.well-known/poppy.json` (Poppy 0.2, section 3).
+ * `/.well-known/poppy.json` (Poppy 1.0, section 3).
  *
  * Built from what is actually running, never from wishes: `auth` appears only
- * with a server configuration behind it, a sign-in type only when its scopes
- * are configured, the browser-session and feedback endpoints only when the
- * integration serves them. Without a server, the document declares the
- * website alone — `web: {}`, browsed as an ordinary visitor — which is a
- * complete and honest answer.
+ * with a server configuration behind it, the browser-session and tasks
+ * endpoints only when the integration serves them. Without a server the
+ * Company offers signed-out Sessions only, and its identifier is
+ * `https://{organization.domain}` (3.2).
+ *
+ * The rules the specification puts on combinations are checked here, so an
+ * integration cannot publish a document a Personal Agent must refuse:
+ *
+ * - `organization.domain` is a domain the issuer lists in
+ *   `protected_resources`;
+ * - `web.disabled` lists no `browser_session_endpoint` and needs `apis`;
+ * - `web.unscoped` needs a `browser_session_endpoint`;
+ * - a browser-session endpoint with sign-in needs `poppy:browser-sign-in`
+ *   among the Company's scopes (section 6).
  */
 final readonly class PoppyDocument
 {
-    public const PROTOCOL_VERSION = '0.2';
+    public const PROTOCOL_VERSION = ProtocolVersion::CURRENT;
 
     /** @param list<Api> $apis */
     public function __construct(
@@ -32,67 +43,101 @@ final readonly class PoppyDocument
         private array $apis = [],
         private bool $web = true,
         private ?string $browserSessionEndpoint = null,
-        private ?string $feedbackEndpoint = null,
+        private ?string $tasksEndpoint = null,
+        private ?string $logoUri = null,
+        private bool $webDisabled = false,
+        private bool $webUnscoped = false,
     ) {
         if (trim($organizationName) === '' || $organizationDomain === '' || Url::host('https://' . $organizationDomain) !== strtolower($organizationDomain)) {
             throw new \InvalidArgumentException('The organization needs a name and a bare host name as its domain.');
         }
-        foreach ([$browserSessionEndpoint, $feedbackEndpoint] as $url) {
+        foreach ([$browserSessionEndpoint, $tasksEndpoint, $logoUri] as $url) {
             if ($url !== null && !Url::isHttps($url)) {
                 throw new \InvalidArgumentException('Every URL in poppy.json must be HTTPS.');
             }
         }
 
-        $needsAuth = $apis !== [] || $browserSessionEndpoint !== null || $feedbackEndpoint !== null;
-        if ($needsAuth && $server === null) {
-            throw new \InvalidArgumentException('APIs, the browser-session endpoint and feedback need an authorization server (auth).');
-        }
         if ($server !== null && !in_array(strtolower($organizationDomain), array_map('strtolower', $server->domains), true)) {
-            throw new \InvalidArgumentException('The issuer must list this domain in poppy_domains.');
+            throw new \InvalidArgumentException('The issuer must list this domain in protected_resources.');
         }
-        if (!$web && $apis === []) {
+
+        $hasWeb = $web || $webDisabled;
+        if (!$hasWeb && $apis === []) {
             throw new \InvalidArgumentException('poppy.json needs at least one of agent, apis or web.');
         }
+        if ($webDisabled && ($browserSessionEndpoint !== null || $apis === [])) {
+            throw new \InvalidArgumentException('web.disabled lists no browser_session_endpoint and needs apis.');
+        }
+        if ($webUnscoped && $browserSessionEndpoint === null) {
+            throw new \InvalidArgumentException('web.unscoped needs a browser_session_endpoint.');
+        }
+        if ($browserSessionEndpoint !== null && !$hasWeb) {
+            throw new \InvalidArgumentException('A browser_session_endpoint belongs in web.');
+        }
+        if ($browserSessionEndpoint !== null && $server !== null && $server->offersSignIn() && $server->scope(Scopes::BROWSER_SIGN_IN) === null) {
+            throw new \InvalidArgumentException('A Company that lists browser_session_endpoint and offers sign-in supports poppy:browser-sign-in.');
+        }
+    }
+
+    /** The Company's identifier: its issuer, or `https://{organization.domain}` without one (3.2). */
+    public function identifier(): string
+    {
+        return $this->server !== null ? $this->server->issuer : 'https://' . strtolower($this->organizationDomain);
     }
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
+        $organization = ['name' => trim($this->organizationName), 'domain' => strtolower($this->organizationDomain)];
+        if ($this->logoUri !== null) {
+            $organization['logo_uri'] = $this->logoUri;
+        }
+
         $document = [
             'protocol_version' => self::PROTOCOL_VERSION,
-            'organization' => ['name' => trim($this->organizationName), 'domain' => strtolower($this->organizationDomain)],
+            'organization' => $organization,
         ];
 
         if ($this->server !== null) {
             $auth = ['issuer' => $this->server->issuer];
-            if ($this->server->hasDirectSignIn()) {
-                $auth['direct'] = ['scopes' => $this->server->directScopes];
-            }
-            if ($this->server->hasDeviceSignIn()) {
-                $auth['device'] = ['scopes' => $this->server->deviceScopes];
+            if (!$this->server->offersSignIn()) {
+                $auth['disabled'] = true;
             }
 
-            $granted = $this->server->grantableScopes();
-            $custom = array_filter(
-                $this->server->customScopes,
-                static fn (string $scope): bool => in_array($scope, $granted, true),
-                ARRAY_FILTER_USE_KEY,
-            );
-            if ($custom !== []) {
-                $auth['custom_scopes'] = $custom;
+            $descriptions = [];
+            $hints = [];
+            foreach ($this->server->scopes as $scope) {
+                $descriptions[$scope->name] = trim($scope->description);
+                $scopeHints = $scope->hints();
+                if ($scopeHints !== null) {
+                    $hints[$scope->name] = $scopeHints;
+                }
+            }
+            if ($descriptions !== []) {
+                $auth['scopes'] = $descriptions;
+            }
+            if ($hints !== []) {
+                $auth['scope_hints'] = $hints;
             }
             $document['auth'] = $auth;
         }
 
-        if ($this->web) {
+        if ($this->webDisabled) {
+            $document['web'] = ['disabled' => true];
+        } elseif ($this->web) {
+            $web = [];
+            if ($this->browserSessionEndpoint !== null) {
+                $web['browser_session_endpoint'] = $this->browserSessionEndpoint;
+            }
+            if ($this->webUnscoped) {
+                $web['unscoped'] = true;
+            }
             // An empty object, not an empty list: `web` is an object in the specification.
-            $document['web'] = $this->browserSessionEndpoint !== null
-                ? ['browser_session_endpoint' => $this->browserSessionEndpoint]
-                : new \stdClass();
+            $document['web'] = $web !== [] ? $web : new \stdClass();
         }
 
-        if ($this->feedbackEndpoint !== null) {
-            $document['feedback'] = ['endpoint' => $this->feedbackEndpoint];
+        if ($this->tasksEndpoint !== null) {
+            $document['tasks'] = ['endpoint' => $this->tasksEndpoint];
         }
 
         if ($this->apis !== []) {

@@ -8,12 +8,15 @@ declare(strict_types=1);
 namespace Koh\Poppy\Jose;
 
 use Koh\Poppy\Exception\InvalidJose;
+use phpseclib3\Crypt\PublicKeyLoader;
+use phpseclib3\Crypt\RSA;
 
 /**
  * A public JSON Web Key (RFC 7517) that can verify signatures.
  *
  * Construction refuses anything that is not a usable public key: private
- * members, symmetric keys, unknown curves and RSA moduli under 2048 bits. A key
+ * members, symmetric keys, unknown curves and RSA moduli outside 2048 to 4096
+ * bits, the range Poppy 1.0's guides ask Companies to accept. A key
  * set fetched from a Personal Agent or a key in a DPoP header is attacker
  * input, so the checks run once here rather than at every use. That a private
  * key is rejected matters for DPoP too: RFC 9449 requires the header key to be
@@ -25,6 +28,11 @@ final readonly class Jwk
     private const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
 
     private const MIN_RSA_BITS = 2048;
+
+    private const MAX_RSA_BITS = 4096;
+
+    /** RFC 7518 §3.5: the PSS salt is as long as the hash, 48 bytes for SHA-384. */
+    private const PS384_SALT_LENGTH = 48;
 
     /** @param array<string, string> $thumbprintMembers */
     private function __construct(
@@ -100,6 +108,10 @@ final readonly class Jwk
                 && sodium_crypto_sign_verify_detached($signature, $signingInput, $this->material);
         }
 
+        if ($algorithm === Algorithm::PS384) {
+            return $this->verifyPss($signingInput, $signature);
+        }
+
         $ecLength = $algorithm->ecSignatureLength();
         if ($ecLength !== null) {
             if (strlen($signature) !== $ecLength) {
@@ -123,6 +135,30 @@ final readonly class Jwk
         ksort($members, SORT_STRING);
 
         return Base64Url::encode(hash('sha256', json_encode($members, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), true));
+    }
+
+    /**
+     * RSASSA-PSS with SHA-384, MGF1 with SHA-384 and a 48-byte salt (RFC 7518
+     * §3.5). The signature must be exactly as long as the modulus, which
+     * phpseclib checks before it does any arithmetic.
+     */
+    private function verifyPss(string $signingInput, string $signature): bool
+    {
+        try {
+            $key = PublicKeyLoader::loadPublicKey($this->material);
+            if (!$key instanceof RSA\PublicKey) {
+                return false;
+            }
+
+            $key = $key->withPadding(RSA::SIGNATURE_PSS);
+            $key = $key instanceof RSA\PublicKey ? $key->withHash('sha384') : null;
+            $key = $key instanceof RSA\PublicKey ? $key->withMGFHash('sha384') : null;
+            $key = $key instanceof RSA\PublicKey ? $key->withSaltLength(self::PS384_SALT_LENGTH) : null;
+
+            return $key instanceof RSA\PublicKey && $key->verify($signingInput, $signature) === true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     private function isEd25519(): bool
@@ -165,6 +201,9 @@ final readonly class Jwk
 
         if (strlen($modulus) * 8 < self::MIN_RSA_BITS) {
             throw InvalidJose::key('RSA modulus shorter than 2048 bits');
+        }
+        if (strlen($modulus) * 8 > self::MAX_RSA_BITS) {
+            throw InvalidJose::key('RSA modulus longer than 4096 bits');
         }
         if ($exponent === '' || strlen($exponent) > 4) {
             throw InvalidJose::key('RSA exponent');

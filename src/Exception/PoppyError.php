@@ -62,14 +62,26 @@ final class PoppyError extends \RuntimeException
         return new self('unsupported_grant_type', 400, 'The grant type is not supported.');
     }
 
-    public static function invalidSession(string $description = 'The Session has ended, or belongs to a different Personal Agent or User. Start a new Session.'): self
+    /**
+     * A Session header that is missing where the request needs it, fails
+     * verification, or names a refused Personal Agent (Poppy 1.0, 5.3). A new
+     * Session would not fix it.
+     */
+    public static function invalidSession(string $description = 'The Session header is missing or did not verify.'): self
     {
         return new self('invalid_session', 400, $description);
     }
 
-    public static function accountMismatch(): self
+    /** The Session has ended, or would change accounts (Poppy 1.0, 5.4 and 5.5). A new Session fixes it. */
+    public static function sessionEnded(string $description = 'The Session has ended. Start a new Session.'): self
     {
-        return new self('account_mismatch', 400, 'The Session is, or was, signed in to a different account. Start a new Session.');
+        return new self('session_ended', 400, $description);
+    }
+
+    /** `Poppy-Version` is missing or names a version this Company does not serve (Poppy 1.0, 3.4). */
+    public static function versionUnsupported(): self
+    {
+        return new self('version_unsupported', 400, 'Poppy-Version is missing or not a version this Company serves.');
     }
 
     public static function invalidDpopProof(string $description, int $status = 400): self
@@ -82,9 +94,13 @@ final class PoppyError extends \RuntimeException
         return new self('use_dpop_nonce', $status, 'A DPoP nonce is required.', ['DPoP-Nonce' => $nonce]);
     }
 
+    /**
+     * HTTP 429 with `Retry-After` and no error body (Poppy 1.0, 5.6): the
+     * custom `rate_limited` code was removed in 0.3.
+     */
     public static function rateLimited(int $retryAfter): self
     {
-        return new self('rate_limited', 429, 'Too many requests.', ['Retry-After' => (string) max(1, $retryAfter)]);
+        return new self('', 429, 'Too many requests.', ['Retry-After' => (string) max(1, $retryAfter)]);
     }
 
     public static function authorizationPending(): self
@@ -112,9 +128,16 @@ final class PoppyError extends \RuntimeException
         return new self('invalid_token', 401, $description);
     }
 
-    public static function signInRequired(): self
+    /**
+     * The request needs the User's account and carries no access token: a 401
+     * challenge without an error code, whose `scope` names what is needed
+     * (Poppy 1.0, section 7; RFC 6750 §3.1).
+     *
+     * @param list<string> $scopes
+     */
+    public static function signInRequired(array $scopes): self
     {
-        return new self('sign_in_required', 403, 'This request needs a signed-in Session.');
+        return new self('', 401, 'This request needs the User\'s account.', [], ['scope' => implode(' ', $scopes)]);
     }
 
     /** @param list<string> $scopes */
@@ -123,9 +146,25 @@ final class PoppyError extends \RuntimeException
         return new self('insufficient_scope', 403, 'The token lacks required scopes.', [], ['scope' => implode(' ', $scopes)]);
     }
 
+    /** Whether this error has a code; a rate limit and a bare sign-in challenge have none. */
+    public function hasCode(): bool
+    {
+        return $this->error !== '';
+    }
+
+    /** Whether the error belongs in a `WWW-Authenticate` challenge rather than a JSON body (Poppy 1.0, section 7). */
+    public function isTokenError(): bool
+    {
+        return $this->status === 401 || ($this->status === 403 && $this->error === 'insufficient_scope');
+    }
+
     /** @return array<string, string> */
     public function body(): array
     {
+        if (!$this->hasCode()) {
+            return [];
+        }
+
         return ['error' => $this->error, 'error_description' => $this->getMessage()] + $this->extra;
     }
 }

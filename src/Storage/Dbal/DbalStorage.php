@@ -8,30 +8,27 @@ declare(strict_types=1);
 namespace Koh\Poppy\Storage\Dbal;
 
 use Doctrine\DBAL\Connection;
-use Koh\Poppy\Server\Model\AccountToken;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Koh\Poppy\Server\Model\AccessToken;
 use Koh\Poppy\Server\Model\AuthorizationCode;
+use Koh\Poppy\Server\Model\BrowserJoin;
 use Koh\Poppy\Server\Model\DeviceAuthorization;
 use Koh\Poppy\Server\Model\DeviceStatus;
+use Koh\Poppy\Server\Model\RefreshToken;
 use Koh\Poppy\Server\Model\Session;
-use Koh\Poppy\Server\Model\SessionToken;
 use Koh\Poppy\Server\Model\TokenType;
 use Koh\Poppy\Server\Storage\PoppyStorage;
 
 /**
  * PoppyStorage on Doctrine DBAL 3.10 or 4, for every integration.
  *
- * The two single-use operations are made atomic by the database: a code is
- * taken by the DELETE that removes it, a device authorization by the UPDATE
- * whose WHERE clause still expects "approved". Whichever request's statement
- * affects the row wins; the other sees zero affected rows and gets nothing.
- *
- * A pending device authorization is written by two requests, the poll and the
- * User's decision, so its transitions are conditional UPDATEs as well: each
- * sets only its own columns and expects "pending" in the WHERE clause.
- *
- * A Session is written by more than one request too — a refresh, a sign-in
- * and a sign-out can meet on it — so signing in is one conditional UPDATE
- * that carries the "never switches account" rule in its WHERE clause.
+ * Each operation with a concurrency contract is one statement the database
+ * decides: a Session is started by the INSERT that wins its primary key, its
+ * account is set by an UPDATE whose WHERE clause carries the "never switches
+ * account" rule, a code is taken by the DELETE that removes it, a device
+ * authorization and a browser-join code by an UPDATE whose WHERE clause still
+ * expects the earlier state. Whichever request's statement affects the row
+ * wins; the other sees zero affected rows and gets nothing.
  *
  * "Save" is an upsert done as UPDATE-then-INSERT. That is not atomic, and does
  * not need to be: every record it writes belongs to the one request that
@@ -44,91 +41,104 @@ final readonly class DbalStorage implements PoppyStorage
         private string $prefix = 'koh_poppy_',
     ) {}
 
-    public function saveSession(Session $session): void
+    public function findSession(string $key): ?Session
     {
-        $this->upsert('session', ['id' => $session->id], [
-            'client_id' => $session->clientId,
-            'user_id' => $session->userId,
-            'account_id' => $session->accountId,
-            'account_token_id' => $session->accountTokenId,
-            'scopes' => implode(' ', $session->scopes),
-            'created_at' => $session->createdAt->getTimestamp(),
-            'expires_at' => $session->expiresAt->getTimestamp(),
-        ]);
-    }
+        $row = $this->row('session', ['id' => $key]);
+        if ($row === null || ($row['sid'] ?? null) === null) {
+            // A 0.2 Session has no sid and can never be named by a 1.0 request.
+            return null;
+        }
 
-    public function findSession(string $id): ?Session
-    {
-        $row = $this->row('session', ['id' => $id]);
-
-        return $row === null ? null : new Session(
+        return new Session(
             self::string($row, 'id'),
             self::string($row, 'client_id'),
+            self::string($row, 'sid'),
             self::string($row, 'user_id'),
+            self::nullableString($row, 'agent_id'),
             self::time($row, 'created_at'),
             self::time($row, 'expires_at'),
             self::nullableString($row, 'account_id'),
-            self::nullableString($row, 'account_token_id'),
-            self::scopes($row, 'scopes'),
+            self::nullableTime($row, 'ended_at'),
         );
     }
 
-    public function signInSession(string $sessionId, AccountToken $token, array $scopes): bool
+    public function startSession(Session $session): Session
+    {
+        try {
+            $this->connection->insert($this->prefix . 'session', [
+                'id' => $session->key,
+                'client_id' => $session->clientId,
+                'sid' => $session->sid,
+                'user_id' => $session->userId,
+                'agent_id' => $session->agentId,
+                'account_id' => $session->accountId,
+                'scopes' => '',
+                'created_at' => $session->createdAt->getTimestamp(),
+                'expires_at' => $session->expiresAt->getTimestamp(),
+                'ended_at' => $session->endedAt?->getTimestamp(),
+            ]);
+
+            return $session;
+        } catch (UniqueConstraintViolationException $exception) {
+            return $this->findSession($session->key) ?? throw $exception;
+        }
+    }
+
+    public function bindSessionAccount(string $key, string $accountId): bool
     {
         $table = $this->connection->quoteIdentifier($this->prefix . 'session');
         $updated = $this->connection->executeStatement(
-            sprintf('UPDATE %s SET account_id = ?, account_token_id = ?, scopes = ? WHERE id = ? AND (account_id IS NULL OR account_id = ?)', $table),
-            [$token->accountId, $token->id, implode(' ', $scopes), $sessionId, $token->accountId],
+            sprintf('UPDATE %s SET account_id = ? WHERE id = ? AND (account_id IS NULL OR account_id = ?)', $table),
+            [$accountId, $key, $accountId],
         );
         if ($updated === 1) {
             return true;
         }
 
-        // MySQL reports zero rows when the row already held exactly these
-        // values, which is a sign-in that succeeded.
-        $session = $this->findSession($sessionId);
-
-        return $session !== null && $session->accountTokenId === $token->id && $session->scopes === $scopes;
+        // MySQL reports zero rows when the row already held exactly this value.
+        return $this->findSession($key)?->accountId === $accountId;
     }
 
-    public function signOutSessions(string $accountTokenId): void
+    public function endSession(string $key, \DateTimeImmutable $at): void
     {
-        $this->connection->update(
-            $this->prefix . 'session',
-            ['account_token_id' => null, 'scopes' => ''],
-            ['account_token_id' => $accountTokenId],
+        $table = $this->connection->quoteIdentifier($this->prefix . 'session');
+        $this->connection->executeStatement(
+            sprintf('UPDATE %s SET ended_at = ? WHERE id = ? AND ended_at IS NULL', $table),
+            [$at->getTimestamp(), $key],
         );
     }
 
-    public function saveAccountToken(AccountToken $token): void
+    public function saveRefreshToken(RefreshToken $token): void
     {
         $this->upsert('account_token', ['id' => $token->id], [
             'hash' => $token->hash,
             'client_id' => $token->clientId,
-            'user_id' => $token->userId,
+            // The authorization server sees no User IDs in 1.0; the column stays for 0.2 rows.
+            'user_id' => '',
             'account_id' => $token->accountId,
             'scopes' => implode(' ', $token->scopes),
             'issued_at' => $token->issuedAt->getTimestamp(),
             'expires_at' => $token->expiresAt?->getTimestamp(),
             'revoked_at' => $token->revokedAt?->getTimestamp(),
+            'jkt' => $token->jkt,
         ]);
     }
 
-    public function findAccountTokenByHash(string $hash): ?AccountToken
+    public function findRefreshTokenByHash(string $hash): ?RefreshToken
     {
         $row = $this->row('account_token', ['hash' => $hash]);
 
-        return $row === null ? null : self::accountToken($row);
+        return $row === null ? null : self::refreshToken($row);
     }
 
-    public function findAccountToken(string $id): ?AccountToken
+    public function findRefreshToken(string $id): ?RefreshToken
     {
         $row = $this->row('account_token', ['id' => $id]);
 
-        return $row === null ? null : self::accountToken($row);
+        return $row === null ? null : self::refreshToken($row);
     }
 
-    public function findAccountTokensForAccount(string $accountId): array
+    public function findRefreshTokensForAccount(string $accountId): array
     {
         $rows = $this->connection->createQueryBuilder()
             ->select('*')
@@ -139,40 +149,38 @@ final readonly class DbalStorage implements PoppyStorage
             ->executeQuery()
             ->fetchAllAssociative();
 
-        return array_map(self::accountToken(...), $rows);
+        return array_map(self::refreshToken(...), $rows);
     }
 
-    public function saveSessionToken(SessionToken $token): void
+    public function saveAccessToken(AccessToken $token): void
     {
-        $this->connection->insert($this->prefix . 'session_token', [
+        $this->connection->insert($this->prefix . 'access_token', [
             'hash' => $token->hash,
-            'session_id' => $token->sessionId,
             'client_id' => $token->clientId,
-            'user_id' => $token->userId,
+            'account_id' => $token->accountId,
+            'refresh_token_id' => $token->refreshTokenId,
             'type' => $token->type->value,
             'jkt' => $token->jkt,
             'resource' => $token->resource,
             'scopes' => implode(' ', $token->scopes),
-            'account_token_id' => $token->accountTokenId,
             'issued_at' => $token->issuedAt->getTimestamp(),
             'expires_at' => $token->expiresAt->getTimestamp(),
         ]);
     }
 
-    public function findSessionTokenByHash(string $hash): ?SessionToken
+    public function findAccessTokenByHash(string $hash): ?AccessToken
     {
-        $row = $this->row('session_token', ['hash' => $hash]);
+        $row = $this->row('access_token', ['hash' => $hash]);
 
-        return $row === null ? null : new SessionToken(
+        return $row === null ? null : new AccessToken(
             self::string($row, 'hash'),
-            self::string($row, 'session_id'),
             self::string($row, 'client_id'),
-            self::string($row, 'user_id'),
+            self::string($row, 'account_id'),
+            self::string($row, 'refresh_token_id'),
             TokenType::from(self::string($row, 'type')),
             self::nullableString($row, 'jkt'),
             self::nullableString($row, 'resource'),
             self::scopes($row, 'scopes'),
-            self::nullableString($row, 'account_token_id'),
             self::time($row, 'issued_at'),
             self::time($row, 'expires_at'),
         );
@@ -299,17 +307,74 @@ final readonly class DbalStorage implements PoppyStorage
         );
     }
 
+    public function saveBrowserJoin(BrowserJoin $join): void
+    {
+        $this->connection->insert($this->prefix . 'browser_join', [
+            'id' => $join->id,
+            'code_hash' => $join->codeHash,
+            'binding_hash' => $join->bindingHash,
+            'session_id' => $join->sessionKey,
+            'account_id' => $join->accountId,
+            'refresh_token_id' => $join->refreshTokenId,
+            'scopes' => implode(' ', $join->scopes),
+            'created_at' => $join->createdAt->getTimestamp(),
+            'code_expires_at' => $join->codeExpiresAt->getTimestamp(),
+            'authorized_at' => $join->authorizedAt?->getTimestamp(),
+            'submitted_at' => $join->submittedAt?->getTimestamp(),
+            'expires_at' => $join->expiresAt->getTimestamp(),
+        ]);
+    }
+
+    public function findBrowserJoinByCode(string $codeHash): ?BrowserJoin
+    {
+        $row = $this->row('browser_join', ['code_hash' => $codeHash]);
+
+        return $row === null ? null : self::browserJoin($row);
+    }
+
+    public function findBrowserJoin(string $id): ?BrowserJoin
+    {
+        $row = $this->row('browser_join', ['id' => $id]);
+
+        return $row === null ? null : self::browserJoin($row);
+    }
+
+    public function authorizeBrowserJoin(string $codeHash, string $sessionKey, ?string $accountId, ?string $refreshTokenId, array $scopes, \DateTimeImmutable $at): bool
+    {
+        $table = $this->connection->quoteIdentifier($this->prefix . 'browser_join');
+
+        return $this->connection->executeStatement(
+            sprintf('UPDATE %s SET session_id = ?, account_id = ?, refresh_token_id = ?, scopes = ?, authorized_at = ? WHERE code_hash = ? AND authorized_at IS NULL AND submitted_at IS NULL AND code_expires_at > ?', $table),
+            [$sessionKey, $accountId, $refreshTokenId, implode(' ', $scopes), $at->getTimestamp(), $codeHash, $at->getTimestamp()],
+        ) === 1;
+    }
+
+    public function submitBrowserJoin(string $codeHash, \DateTimeImmutable $at): bool
+    {
+        $table = $this->connection->quoteIdentifier($this->prefix . 'browser_join');
+
+        return $this->connection->executeStatement(
+            sprintf('UPDATE %s SET submitted_at = ? WHERE code_hash = ? AND submitted_at IS NULL', $table),
+            [$at->getTimestamp(), $codeHash],
+        ) === 1;
+    }
+
+    public function extendBrowserJoin(string $id, \DateTimeImmutable $until): void
+    {
+        $this->connection->update($this->prefix . 'browser_join', ['expires_at' => $until->getTimestamp()], ['id' => $id]);
+    }
+
     public function purgeExpired(\DateTimeImmutable $now): void
     {
         $time = $now->getTimestamp();
-        foreach (['session', 'session_token', 'authorization_code', 'device_authorization'] as $table) {
+        foreach (['session', 'session_token', 'access_token', 'authorization_code', 'device_authorization', 'browser_join'] as $table) {
             $this->connection->executeStatement(
                 sprintf('DELETE FROM %s WHERE expires_at <= ?', $this->connection->quoteIdentifier($this->prefix . $table)),
                 [$time],
             );
         }
 
-        // Revoked Account Tokens are kept until they would have expired, so a
+        // Revoked refresh tokens are kept until they would have expired, so a
         // revoked token presented again is still recognised and refused as such.
         $this->connection->executeStatement(
             sprintf('DELETE FROM %s WHERE expires_at IS NOT NULL AND expires_at <= ?', $this->connection->quoteIdentifier($this->prefix . 'account_token')),
@@ -347,18 +412,37 @@ final readonly class DbalStorage implements PoppyStorage
     }
 
     /** @param array<string, mixed> $row */
-    private static function accountToken(array $row): AccountToken
+    private static function refreshToken(array $row): RefreshToken
     {
-        return new AccountToken(
+        return new RefreshToken(
             self::string($row, 'id'),
             self::string($row, 'hash'),
             self::string($row, 'client_id'),
-            self::string($row, 'user_id'),
             self::string($row, 'account_id'),
             self::scopes($row, 'scopes'),
             self::time($row, 'issued_at'),
             self::nullableTime($row, 'expires_at'),
             self::nullableTime($row, 'revoked_at'),
+            self::nullableString($row, 'jkt'),
+        );
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function browserJoin(array $row): BrowserJoin
+    {
+        return new BrowserJoin(
+            self::string($row, 'id'),
+            self::string($row, 'code_hash'),
+            self::string($row, 'binding_hash'),
+            self::time($row, 'created_at'),
+            self::time($row, 'code_expires_at'),
+            self::time($row, 'expires_at'),
+            self::nullableString($row, 'session_id'),
+            self::nullableString($row, 'account_id'),
+            self::nullableString($row, 'refresh_token_id'),
+            self::scopes($row, 'scopes'),
+            self::nullableTime($row, 'authorized_at'),
+            self::nullableTime($row, 'submitted_at'),
         );
     }
 
@@ -388,7 +472,7 @@ final readonly class DbalStorage implements PoppyStorage
     /** @param array<string, mixed> $row */
     private static function nullableString(array $row, string $column): ?string
     {
-        return $row[$column] === null ? null : self::string($row, $column);
+        return ($row[$column] ?? null) === null ? null : self::string($row, $column);
     }
 
     /**
@@ -412,7 +496,7 @@ final readonly class DbalStorage implements PoppyStorage
     /** @param array<string, mixed> $row */
     private static function nullableTime(array $row, string $column): ?\DateTimeImmutable
     {
-        return $row[$column] === null ? null : self::time($row, $column);
+        return ($row[$column] ?? null) === null ? null : self::time($row, $column);
     }
 
     /** @param array<string, mixed> $row */

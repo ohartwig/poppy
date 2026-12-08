@@ -8,30 +8,31 @@ declare(strict_types=1);
 namespace Koh\Poppy\Server\Model;
 
 /**
- * The record behind a Session Token (Poppy 0.2, 4.2 and 4.3).
+ * The record behind an access token (Poppy 1.0, 4.5).
  *
  * A DPoP token carries the thumbprint of the key it is bound to. A Bearer
- * token exists only for an MCP server without DPoP and carries that server's
- * URL as its resource; it is accepted nowhere else.
+ * token exists only for a service that does not accept DPoP, such as an MCP
+ * server built for ordinary MCP clients, and carries that service's resource;
+ * it is accepted nowhere else. `resource` null is the default token, valid at
+ * every service that has no resource of its own.
  *
- * `accountTokenId` records which sign-in the token was issued under. A
- * request is handled as signed in only while the Session is still signed in
- * under that same sign-in, so a sign-out takes effect on the next request
- * instead of when the token runs out (4.9).
+ * An access token knows nothing of Sessions: a Session is signed in on each
+ * request that carries one (5.4). It remembers the refresh token it was
+ * issued under, so revoking that refresh token takes effect on the next
+ * request (RFC 7009 §2.1).
  */
-final readonly class SessionToken
+final readonly class AccessToken
 {
     /** @param list<string> $scopes */
     public function __construct(
         public string $hash,
-        public string $sessionId,
         public string $clientId,
-        public string $userId,
+        public string $accountId,
+        public string $refreshTokenId,
         public TokenType $type,
         public ?string $jkt,
         public ?string $resource,
         public array $scopes,
-        public ?string $accountTokenId,
         public \DateTimeImmutable $issuedAt,
         public \DateTimeImmutable $expiresAt,
     ) {}

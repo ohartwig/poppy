@@ -75,9 +75,10 @@ final class PrimitivesTest extends TestCase
         self::assertSame([], Scopes::parse(null, [], required: false));
         self::assertSame([], Scopes::parse('', [], required: false));
         self::assertSame('a b', Scopes::format(['a', 'b']));
-        self::assertTrue(Scopes::isValidCustom('addresses'));
-        self::assertFalse(Scopes::isValidCustom('poppy:addresses'));
-        self::assertFalse(Scopes::isValidCustom('quote"d'));
+        self::assertTrue(Scopes::isValid('addresses'));
+        self::assertTrue(Scopes::isValid('poppy:browser-sign-in'), 'Companies define their own scopes; the poppy: prefix is no longer reserved (0.3)');
+        self::assertFalse(Scopes::isValid('quote"d'));
+        self::assertFalse(Scopes::isValid(''));
 
         foreach ([null, '', 'poppy:read  poppy:write', 'unknown', 'bad"scope', ['poppy:read']] as $input) {
             try {
@@ -166,18 +167,16 @@ final class PrimitivesTest extends TestCase
 
     public function testFeedbackReportBoundaries(): void
     {
-        $report = FeedbackReport::fromJson(json_encode(['kind' => str_repeat('k', 64), 'task' => ' ' . str_repeat('ä', 200) . ' ', 'description' => str_repeat('ö', 2000)], JSON_THROW_ON_ERROR));
+        $report = FeedbackReport::fromJson(json_encode(['task' => ' ' . str_repeat('ä', 200) . ' ', 'description' => str_repeat('ö', 2000)], JSON_THROW_ON_ERROR));
         self::assertSame(200, mb_strlen($report->task));
         self::assertSame(2000, mb_strlen($report->description));
 
         foreach ([
-            '{"kind":"' . str_repeat('k', 65) . '","task":"t","description":"d"}',
-            '{"kind":"missing","task":"t","description":"' . str_repeat('ö', 2001) . '"}',
-            '{"kind":"missing","task":"  ","description":"d"}',
-            '{"kind":"missing","task":"t","description":" "}',
-            '{"kind":"","task":"t","description":"d"}',
-            '{"kind":"missing","task":5,"description":"d"}',
-            '{"kind":"missing","description":"d"}',
+            '{"task":"t","description":"' . str_repeat('ö', 2001) . '"}',
+            '{"task":"  ","description":"d"}',
+            '{"task":"t","description":" "}',
+            '{"task":5,"description":"d"}',
+            '{"description":"d"}',
             '"text"',
             'nope',
         ] as $body) {

@@ -10,24 +10,24 @@ namespace Koh\Poppy\Server;
 use Koh\Poppy\Exception\PoppyError;
 
 /**
- * Account scopes (Poppy 0.2, 4.4).
+ * Scope strings (Poppy 1.0, 4.7).
  *
- * `poppy:read` and `poppy:write` are the protocol's own; a Company may add
- * scopes of its own, which must not start with `poppy:`.
+ * Each Company defines its own scopes, usually the OAuth scopes it already
+ * has. The protocol defines one, `poppy:browser-sign-in`, which lets the
+ * Personal Agent sign its browser in to the Company's website (section 6).
  */
 final class Scopes
 {
-    public const READ = 'poppy:read';
-
-    public const WRITE = 'poppy:write';
+    public const BROWSER_SIGN_IN = 'poppy:browser-sign-in';
 
     /** RFC 6749 §3.3 scope-token: %x21 / %x23-5B / %x5D-7E. */
     private const TOKEN = '/^[\x21\x23-\x5B\x5D-\x7E]+$/D';
 
     /**
-     * Parses a space-separated scope string. Unknown and malformed scopes are
-     * an error, never silently dropped: a Personal Agent that asked for
-     * something it cannot get must learn it now, not at the first refused call.
+     * Parses a space-separated scope string. Missing, unknown and malformed
+     * scopes are `invalid_scope` (4.7), never silently dropped: a Personal
+     * Agent that asked for something it cannot get must learn it now, not at
+     * the first refused call.
      *
      * @param list<string> $allowed
      *
@@ -50,7 +50,7 @@ final class Scopes
 
         $scopes = [];
         foreach (explode(' ', $value) as $scope) {
-            if ($scope === '' || preg_match(self::TOKEN, $scope) !== 1) {
+            if (!self::isValid($scope)) {
                 throw PoppyError::invalidScope('scope is malformed');
             }
             if (!in_array($scope, $allowed, true)) {
@@ -68,8 +68,8 @@ final class Scopes
         return implode(' ', $scopes);
     }
 
-    public static function isValidCustom(string $scope): bool
+    public static function isValid(string $scope): bool
     {
-        return preg_match(self::TOKEN, $scope) === 1 && !str_starts_with($scope, 'poppy:');
+        return preg_match(self::TOKEN, $scope) === 1;
     }
 }

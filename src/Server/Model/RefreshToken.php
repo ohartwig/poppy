@@ -8,24 +8,27 @@ declare(strict_types=1);
 namespace Koh\Poppy\Server\Model;
 
 /**
- * The record behind an Account Token (Poppy 0.2, 4.4 and 4.8): which
- * Personal Agent, User ID and account it belongs to, and what it may grant.
+ * The record behind a refresh token (Poppy 1.0, 4.4): which Personal Agent
+ * and account it belongs to, which scopes it may grant, and — when the
+ * sign-in carried a DPoP proof — the key every refresh must prove again.
+ *
  * Only the SHA-256 hash of the token is stored; the token itself exists only
- * in the response that issued it.
+ * in the response that issued it. The authorization server does not see User
+ * IDs in 1.0 (5.4): sign-in is plain OAuth.
  */
-final readonly class AccountToken
+final readonly class RefreshToken
 {
     /** @param list<string> $scopes */
     public function __construct(
         public string $id,
         public string $hash,
         public string $clientId,
-        public string $userId,
         public string $accountId,
         public array $scopes,
         public \DateTimeImmutable $issuedAt,
         public ?\DateTimeImmutable $expiresAt = null,
         public ?\DateTimeImmutable $revokedAt = null,
+        public ?string $jkt = null,
     ) {}
 
     public function isUsable(\DateTimeImmutable $now): bool
@@ -35,6 +38,6 @@ final readonly class AccountToken
 
     public function revoke(\DateTimeImmutable $at): self
     {
-        return new self($this->id, $this->hash, $this->clientId, $this->userId, $this->accountId, $this->scopes, $this->issuedAt, $this->expiresAt, $at);
+        return new self($this->id, $this->hash, $this->clientId, $this->accountId, $this->scopes, $this->issuedAt, $this->expiresAt, $at, $this->jkt);
     }
 }

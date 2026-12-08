@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Koh\Poppy\Client;
 
 /**
- * Which Personal Agents a Company accepts (Poppy 0.2, 4.1).
+ * Which Personal Agents a Company accepts (Poppy 1.0, 4.1).
  *
  * Companies MAY require registration, keep allow- and blocklists, and revoke a
  * client_id that misuses the protocol. Any of these answers `invalid_client`.

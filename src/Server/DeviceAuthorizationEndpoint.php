@@ -16,10 +16,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
 /**
- * Starts Device Sign-In (RFC 8628 §3.1–3.2, Poppy 0.2 4.6).
+ * Starts Device Sign-In (RFC 8628 §3.1–3.2, Poppy 1.0 4.3).
  *
- * No DPoP proof here: the request carries no token (4.3). The Personal Agent's
- * key comes in when it polls the token endpoint.
+ * No DPoP proof here: the request carries no token. The Personal Agent's key
+ * comes in when it polls the token endpoint.
  */
 final readonly class DeviceAuthorizationEndpoint
 {
@@ -47,7 +47,7 @@ final readonly class DeviceAuthorizationEndpoint
     /** @return array<string, mixed> */
     private function process(ServerRequestInterface $request): array
     {
-        if (!$this->configuration->hasDeviceSignIn()) {
+        if (!$this->configuration->deviceSignIn) {
             throw PoppyError::unsupportedGrantType();
         }
         if ($request->getMethod() !== 'POST') {
@@ -56,13 +56,13 @@ final readonly class DeviceAuthorizationEndpoint
 
         $parameters = FormParameters::from($request);
 
-        $retryAfter = $this->rateLimiter->hit('device', $parameters['client_id'] ?? 'unidentified');
+        $retryAfter = $this->rateLimiter->hit('device', is_string($parameters['client_id'] ?? null) ? $parameters['client_id'] : 'unidentified');
         if ($retryAfter !== null) {
             throw PoppyError::rateLimited($retryAfter);
         }
 
         $client = $this->clients->authenticate($parameters);
-        $scopes = Scopes::parse($parameters['scope'] ?? null, $this->configuration->deviceScopes ?? []);
+        $scopes = Scopes::parse($parameters['scope'] ?? null, $this->configuration->deviceScopes());
 
         $deviceCode = Secrets::token('pdc_');
         $userCode = $this->freshUserCode();

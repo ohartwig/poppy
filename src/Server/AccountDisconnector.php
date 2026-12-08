@@ -7,17 +7,18 @@ declare(strict_types=1);
 
 namespace Koh\Poppy\Server;
 
-use Koh\Poppy\Server\Model\AccountToken;
+use Koh\Poppy\Server\Model\RefreshToken;
 use Koh\Poppy\Server\Storage\PoppyStorage;
 use Psr\Clock\ClockInterface;
 
 /**
- * Revokes Account Tokens: when a Personal Agent signs out, and when the User
- * disconnects it from their account settings (Poppy 0.2, 4.9).
+ * Revokes refresh tokens: when a Personal Agent revokes one, and when the
+ * User disconnects it in their account settings (Poppy 1.0, 4.6 and 5.5).
  *
- * Both end the same way — the token is revoked and every Session signed in
- * under it continues signed out — so the account pages of the integrations
- * call this instead of touching storage themselves.
+ * Both end the same way — the token is revoked, the access tokens issued
+ * under it stop working, and a browser joined with it stops acting for the
+ * account — so the account pages of the integrations call this instead of
+ * touching storage themselves.
  */
 final readonly class AccountDisconnector
 {
@@ -26,23 +27,22 @@ final readonly class AccountDisconnector
         private ClockInterface $clock,
     ) {}
 
-    public function revoke(AccountToken $token): void
+    public function revoke(RefreshToken $token): void
     {
-        $this->storage->saveAccountToken($token->revoke($this->clock->now()));
-        $this->storage->signOutSessions($token->id);
+        $this->storage->saveRefreshToken($token->revoke($this->clock->now()));
     }
 
     /**
      * The Personal Agents connected to an account: one entry per client_id,
-     * with the Account Tokens that are still usable.
+     * with the refresh tokens that are still usable.
      *
-     * @return array<string, list<AccountToken>>
+     * @return array<string, list<RefreshToken>>
      */
     public function connections(string $accountId): array
     {
         $now = $this->clock->now();
         $connections = [];
-        foreach ($this->storage->findAccountTokensForAccount($accountId) as $token) {
+        foreach ($this->storage->findRefreshTokensForAccount($accountId) as $token) {
             if ($token->isUsable($now)) {
                 $connections[$token->clientId][] = $token;
             }

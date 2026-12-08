@@ -18,8 +18,8 @@ use Psr\Clock\ClockInterface;
 
 /**
  * Authenticates a Personal Agent at the token, revocation and device
- * authorization endpoints with `private_key_jwt` (RFC 7523 §2.2, Poppy 0.2
- * 4.1).
+ * authorization endpoints with `private_key_jwt` (RFC 7523 §2.2, Poppy 1.0
+ * 4.1). ES256 and PS384 are always accepted (4.1).
  *
  * The order matters. Everything that can be checked without the network —
  * parameters, shape, policy — is checked before the client_id is fetched, so a
@@ -31,7 +31,7 @@ final readonly class ClientAuthenticator
 {
     public const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 
-    /** Poppy 0.2, 4.1 gives the client assertion the Session assertion's rules: at most five minutes. */
+    /** Poppy 1.0, 4.1: `exp` at most five minutes after `iat`. */
     private const MAX_LIFETIME = 300;
 
     /** @param list<Algorithm> $algorithms */
@@ -41,7 +41,7 @@ final readonly class ClientAuthenticator
         private ClientPolicy $policy,
         private ReplayGuard $replayGuard,
         private ClockInterface $clock,
-        private array $algorithms = [Algorithm::ES256, Algorithm::ES384, Algorithm::RS256, Algorithm::EdDSA, Algorithm::Ed25519],
+        private array $algorithms = [Algorithm::ES256, Algorithm::PS384],
     ) {}
 
     /**
@@ -76,9 +76,10 @@ final readonly class ClientAuthenticator
             throw PoppyError::invalidClient('client_id does not match the client assertion');
         }
 
-        // A browser assertion or a DPoP proof is signed with the same keys and
-        // must never pass as a client assertion.
-        if (in_array($jws->type(), ['poppy-browser+jwt', 'dpop+jwt'], true)) {
+        // A delegation is signed with the same keys, and a Session JWT or a DPoP
+        // proof could carry the same claims; none of them passes as a client
+        // assertion (RFC 8725 §3.11).
+        if (in_array($jws->type(), JwtChecks::FOREIGN_TYPES, true)) {
             throw PoppyError::invalidClient('not a client assertion');
         }
 

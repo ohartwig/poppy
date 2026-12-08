@@ -14,7 +14,7 @@ use Koh\Poppy\Jose\Base64Url;
  * stored.
  *
  * Tokens are opaque random strings, not JWTs: the Personal Agent must not
- * depend on their content (Poppy 0.2, 4.2), and a token that is a lookup key
+ * depend on their content (RFC 6749 §1.4), and a token that is a lookup key
  * can be revoked by deleting a row instead of waiting for an expiry.
  */
 final class Secrets

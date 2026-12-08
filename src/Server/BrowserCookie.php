@@ -11,14 +11,14 @@ use Koh\Poppy\Jose\Base64Url;
 
 /**
  * The value of the cookie that ties a Personal Agent's browser to its Session
- * (Poppy 0.2, section 5).
+ * (Poppy 1.0, section 6).
  *
- * A Session id is not a credential — the specification says so, and Personal
- * Agents put it into assertions and logs — so the cookie cannot simply carry
- * it. It carries the id with an HMAC under an application secret: without the
- * secret no one can make a cookie for a Session they only know the id of.
- * Everything else the cookie must do (follow sign-in and sign-out, never
- * outlive the Session) comes from reading the Session on every request.
+ * It carries the id of a completed browser join (JoinedBrowser::$joinId) with
+ * an HMAC under an application secret, so no one can make a cookie for a join
+ * they only know the id of. Everything else the cookie must do — act for the
+ * account and scopes authorized at the join, stop acting for the account at
+ * sign-out, never outlive the Session — comes from BrowserSessions::current()
+ * on every request.
  */
 final readonly class BrowserCookie
 {

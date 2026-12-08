@@ -17,7 +17,8 @@ use Koh\Poppy\Resource\SessionContext;
  *
  * What is stored is what the Personal Agent wrote, unchanged and untrusted:
  * whoever renders latest() escapes it, and nothing feeds it to a model as
- * instructions (Poppy 0.2, section 8).
+ * instructions (Poppy 1.0, 9.3). The `kind` column is unused since 1.0 and
+ * written empty.
  */
 final readonly class DbalFeedbackSink implements FeedbackSink
 {
@@ -31,9 +32,9 @@ final readonly class DbalFeedbackSink implements FeedbackSink
         $this->connection->insert($this->prefix . 'feedback', [
             'client_id' => $session->clientId,
             'user_id' => $session->userId,
-            'session_id' => $session->sessionId,
+            'session_id' => $session->sessionKey,
             'signed_in' => $session->isSignedIn() ? 1 : 0,
-            'kind' => $report->kind,
+            'kind' => '',
             'task' => $report->task,
             'description' => $report->description,
             'received_at' => $receivedAt->getTimestamp(),
@@ -41,12 +42,12 @@ final readonly class DbalFeedbackSink implements FeedbackSink
     }
 
     /**
-     * @return list<array{client_id: string, kind: string, task: string, description: string, signed_in: bool, received_at: \DateTimeImmutable}>
+     * @return list<array{client_id: string, task: string, description: string, signed_in: bool, received_at: \DateTimeImmutable}>
      */
     public function latest(int $limit = 100): array
     {
         $rows = $this->connection->createQueryBuilder()
-            ->select('client_id', 'kind', 'task', 'description', 'signed_in', 'received_at')
+            ->select('client_id', 'task', 'description', 'signed_in', 'received_at')
             ->from($this->prefix . 'feedback')
             ->orderBy('received_at', 'DESC')
             ->addOrderBy('id', 'DESC')
@@ -56,7 +57,6 @@ final readonly class DbalFeedbackSink implements FeedbackSink
 
         return array_map(static fn (array $row): array => [
             'client_id' => is_string($row['client_id']) ? $row['client_id'] : '',
-            'kind' => is_string($row['kind']) ? $row['kind'] : '',
             'task' => is_string($row['task']) ? $row['task'] : '',
             'description' => is_string($row['description']) ? $row['description'] : '',
             'signed_in' => (bool) $row['signed_in'],

@@ -11,7 +11,7 @@ use Koh\Poppy\Http\Url;
 use Koh\Poppy\Jose\JwkSet;
 
 /**
- * A Personal Agent as its client metadata document describes it (Poppy 0.2,
+ * A Personal Agent as its client metadata document describes it (Poppy 1.0,
  * 4.1; OAuth Client ID Metadata Document draft).
  *
  * Only what the server acts on is kept. The name and logo are shown on the
@@ -20,29 +20,39 @@ use Koh\Poppy\Jose\JwkSet;
  */
 final readonly class ClientMetadata
 {
-    /**
-     * @param list<string>                    $redirectUris
-     * @param array<string, array<mixed>> $extensions
-     */
+    /** @param list<string> $redirectUris */
     public function __construct(
         public string $clientId,
         public ?string $clientName,
         public ?string $logoUri,
         public string $jwksUri,
         public array $redirectUris,
-        public array $extensions,
         public JwkSet $keys,
     ) {}
 
+    /**
+     * Exact string comparison (4.2, RFC 9700): no normalization, no prefix
+     * matching — except that a loopback redirect URI matches with any port
+     * (RFC 8252 §7.3), because an app on the User's computer gets whichever
+     * port is free.
+     */
     public function allowsRedirectUri(string $redirectUri): bool
     {
-        // Exact string comparison (4.5): no normalization, no prefix matching.
-        return in_array($redirectUri, $this->redirectUris, true);
-    }
+        if (in_array($redirectUri, $this->redirectUris, true)) {
+            return true;
+        }
 
-    public function supportsExtension(string $name): bool
-    {
-        return isset($this->extensions[$name]);
+        $requested = Url::loopbackWithoutPort($redirectUri);
+        if ($requested === null) {
+            return false;
+        }
+        foreach ($this->redirectUris as $registered) {
+            if (Url::loopbackWithoutPort($registered) === $requested) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The name to show a User: the declared name, or the client_id's host when there is none. */

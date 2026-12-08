@@ -35,8 +35,6 @@ final class DeviceAuthorizationRaceTest extends TestCase
 
     private PersonalAgent $agent;
 
-    private string $session;
-
     private string $deviceCode;
 
     /** @return iterable<string, array{\Closure(): PoppyStorage}> */
@@ -61,7 +59,7 @@ final class DeviceAuthorizationRaceTest extends TestCase
     {
         $this->start($storage);
         $this->storage->afterNextDeviceRead(function (): void {
-            self::assertTrue($this->company->server->deviceVerification()->approve($this->pending(), 'account-A', ['poppy:read']));
+            self::assertTrue($this->company->server->deviceVerification()->approve($this->pending(), 'account-A', ['orders:read']));
         });
 
         self::assertSame('authorization_pending', $this->poll()['error'], 'this poll read the record before the approval');
@@ -69,12 +67,12 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $stored = $this->stored();
         self::assertSame(DeviceStatus::Approved, $stored->status);
         self::assertSame('account-A', $stored->accountId);
-        self::assertSame(['poppy:read'], $stored->grantedScopes);
+        self::assertSame(['orders:read'], $stored->grantedScopes);
         self::assertNull($stored->lastPolledAt, 'the losing poll wrote nothing');
 
         $tokens = $this->poll();
-        self::assertTrue($tokens['signed_in']);
-        self::assertSame('poppy:read', $tokens['scope']);
+        self::assertArrayHasKey('refresh_token', $tokens);
+        self::assertSame('orders:read', $tokens['scope']);
     }
 
     /** @param \Closure(): PoppyStorage $storage */
@@ -99,10 +97,10 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $firstTab = $this->pending();
         $secondTab = $this->pending();
 
-        self::assertTrue($verification->approve($firstTab, 'account-A', ['poppy:read']));
-        self::assertTrue($this->poll()['signed_in']);
+        self::assertTrue($verification->approve($firstTab, 'account-A', ['orders:read']));
+        self::assertArrayHasKey('refresh_token', $this->poll());
 
-        self::assertFalse($verification->approve($secondTab, 'account-B', ['poppy:read']), 'the record is no longer pending');
+        self::assertFalse($verification->approve($secondTab, 'account-B', ['orders:read']), 'the record is no longer pending');
         self::assertSame(DeviceStatus::Consumed, $this->stored()->status);
         self::assertSame('account-A', $this->stored()->accountId);
         self::assertSame('invalid_grant', $this->poll()['error'], 'the device code stays used');
@@ -118,7 +116,7 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $secondTab = $this->pending();
 
         self::assertTrue($verification->deny($firstTab));
-        self::assertFalse($verification->approve($secondTab, 'account-A', ['poppy:read']));
+        self::assertFalse($verification->approve($secondTab, 'account-A', ['orders:read']));
         self::assertFalse($verification->deny($secondTab));
         self::assertSame(DeviceStatus::Denied, $this->stored()->status);
         self::assertNull($this->stored()->accountId);
@@ -129,9 +127,9 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $firstTab = $this->pending();
         $secondTab = $this->pending();
 
-        self::assertTrue($verification->approve($firstTab, 'account-A', ['poppy:read']));
+        self::assertTrue($verification->approve($firstTab, 'account-A', ['orders:read']));
         self::assertFalse($verification->deny($secondTab));
-        self::assertFalse($verification->approve($secondTab, 'account-B', ['poppy:read']));
+        self::assertFalse($verification->approve($secondTab, 'account-B', ['orders:read']));
         self::assertSame(DeviceStatus::Approved, $this->stored()->status);
         self::assertSame('account-A', $this->stored()->accountId);
     }
@@ -148,13 +146,13 @@ final class DeviceAuthorizationRaceTest extends TestCase
         self::assertSame('slow_down', $this->poll()['error']);
         $polledAt = $this->company->clock->now();
 
-        self::assertTrue($this->company->server->deviceVerification()->approve($beforeThePolls, 'account-A', ['poppy:read']));
+        self::assertTrue($this->company->server->deviceVerification()->approve($beforeThePolls, 'account-A', ['orders:read']));
 
         $stored = $this->stored();
         self::assertSame(10, $stored->interval, 'the approval did not reset the interval it read earlier');
         self::assertEquals($polledAt, $stored->lastPolledAt);
         self::assertSame($beforeThePolls->userCode, $stored->userCode);
-        self::assertSame(['poppy:read'], $stored->requestedScopes);
+        self::assertSame(['orders:read'], $stored->requestedScopes);
         self::assertEquals($beforeThePolls->expiresAt, $stored->expiresAt);
     }
 
@@ -166,7 +164,7 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $inner = $storage();
 
         $inner->recordDevicePoll('unknown', $this->company->clock->now(), 10);
-        self::assertFalse($inner->approveDeviceAuthorization('unknown', 'account-A', ['poppy:read']));
+        self::assertFalse($inner->approveDeviceAuthorization('unknown', 'account-A', ['orders:read']));
         self::assertFalse($inner->denyDeviceAuthorization('unknown'));
         self::assertNull($inner->findDeviceAuthorization('unknown'));
     }
@@ -179,17 +177,17 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $inner = $storage();
         $now = $this->company->clock->now();
         foreach (['polled', 'approved', 'denied', 'untouched'] as $hash) {
-            $inner->saveDeviceAuthorization(new DeviceAuthorization($hash, 'CODE-' . $hash, 'c', ['poppy:read'], $now->modify('+10 minutes'), 5));
+            $inner->saveDeviceAuthorization(new DeviceAuthorization($hash, 'CODE-' . $hash, 'c', ['orders:read'], $now->modify('+10 minutes'), 5));
         }
 
         $inner->recordDevicePoll('polled', $now, 10);
-        self::assertTrue($inner->approveDeviceAuthorization('approved', 'account-A', ['poppy:read']));
+        self::assertTrue($inner->approveDeviceAuthorization('approved', 'account-A', ['orders:read']));
         self::assertTrue($inner->denyDeviceAuthorization('denied'));
 
-        self::assertEquals(new DeviceAuthorization('polled', 'CODE-polled', 'c', ['poppy:read'], $now->modify('+10 minutes'), 10, lastPolledAt: $now), $inner->findDeviceAuthorization('polled'));
-        self::assertEquals(new DeviceAuthorization('approved', 'CODE-approved', 'c', ['poppy:read'], $now->modify('+10 minutes'), 5, DeviceStatus::Approved, 'account-A', ['poppy:read']), $inner->findDeviceAuthorization('approved'));
-        self::assertEquals(new DeviceAuthorization('denied', 'CODE-denied', 'c', ['poppy:read'], $now->modify('+10 minutes'), 5, DeviceStatus::Denied), $inner->findDeviceAuthorization('denied'));
-        self::assertEquals(new DeviceAuthorization('untouched', 'CODE-untouched', 'c', ['poppy:read'], $now->modify('+10 minutes'), 5), $inner->findDeviceAuthorization('untouched'));
+        self::assertEquals(new DeviceAuthorization('polled', 'CODE-polled', 'c', ['orders:read'], $now->modify('+10 minutes'), 10, lastPolledAt: $now), $inner->findDeviceAuthorization('polled'));
+        self::assertEquals(new DeviceAuthorization('approved', 'CODE-approved', 'c', ['orders:read'], $now->modify('+10 minutes'), 5, DeviceStatus::Approved, 'account-A', ['orders:read']), $inner->findDeviceAuthorization('approved'));
+        self::assertEquals(new DeviceAuthorization('denied', 'CODE-denied', 'c', ['orders:read'], $now->modify('+10 minutes'), 5, DeviceStatus::Denied), $inner->findDeviceAuthorization('denied'));
+        self::assertEquals(new DeviceAuthorization('untouched', 'CODE-untouched', 'c', ['orders:read'], $now->modify('+10 minutes'), 5), $inner->findDeviceAuthorization('untouched'));
     }
 
     /** @param \Closure(): PoppyStorage $storage */
@@ -199,10 +197,9 @@ final class DeviceAuthorizationRaceTest extends TestCase
         $this->company = new TestCompany(storage: $this->storage);
         $this->agent = new PersonalAgent();
         $this->agent->publish($this->company->http);
-        $this->session = TestCompany::text($this->company->startSession($this->agent), 'session_id');
         $this->deviceCode = TestCompany::text(TestCompany::json($this->company->server->deviceAuthorizationEndpoint()->handle(TestCompany::form(
             $this->company->configuration->endpoints->deviceAuthorization,
-            ['scope' => 'poppy:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $this->company->clock->now()),
+            ['scope' => 'orders:read'] + $this->agent->clientAuthentication(TestCompany::ISSUER, $this->company->clock->now()),
         ))), 'device_code');
     }
 
@@ -212,7 +209,6 @@ final class DeviceAuthorizationRaceTest extends TestCase
         return TestCompany::json($this->company->token($this->agent, [
             'grant_type' => TokenEndpoint::GRANT_DEVICE_CODE,
             'device_code' => $this->deviceCode,
-            'session_id' => $this->session,
         ]));
     }
 

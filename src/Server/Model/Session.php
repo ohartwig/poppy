@@ -8,51 +8,39 @@ declare(strict_types=1);
 namespace Koh\Poppy\Server\Model;
 
 /**
- * One User's activity at this Company through one Personal Agent (Poppy 0.2,
- * section 4).
+ * One User's activity at this Company through one Personal Agent (Poppy 1.0,
+ * section 5).
  *
- * `accountId` is the account the Session was ever signed in to and never
- * changes once set: a Session that signed out can sign in again only to the
- * same account (4.4). `accountTokenId` is the sign-in that is current now, or
- * null when the Session is signed out.
+ * A Session is named by the `client_id`, `sid` and User ID of its Session
+ * JWTs (5.3), so `key` is a digest of exactly those three; the first verified
+ * request with a new combination starts it. The Agent ID is fixed when it
+ * starts. `accountId` is the account the Session first used: a later request
+ * with an access token for another account ends it (5.4), which keeps a
+ * cart, a browser cookie or a conversation from following an unintended
+ * account change (10.4).
  */
 final readonly class Session
 {
-    /** @param list<string> $scopes */
     public function __construct(
-        public string $id,
+        public string $key,
         public string $clientId,
+        public string $sid,
         public string $userId,
+        public ?string $agentId,
         public \DateTimeImmutable $createdAt,
         public \DateTimeImmutable $expiresAt,
         public ?string $accountId = null,
-        public ?string $accountTokenId = null,
-        public array $scopes = [],
+        public ?\DateTimeImmutable $endedAt = null,
     ) {}
 
-    public function isActive(\DateTimeImmutable $now): bool
+    public static function keyFor(string $clientId, string $sid, string $userId): string
     {
-        return $now < $this->expiresAt;
+        return hash('sha256', $clientId . "\x00" . $sid . "\x00" . $userId);
     }
 
-    public function isSignedIn(): bool
+    /** Ended explicitly, or past its lifetime: either way a request for it gets `session_ended` (5.5). */
+    public function hasEnded(\DateTimeImmutable $now): bool
     {
-        return $this->accountTokenId !== null;
-    }
-
-    public function belongsTo(string $clientId, string $userId): bool
-    {
-        return hash_equals($this->clientId, $clientId) && hash_equals($this->userId, $userId);
-    }
-
-    /** @param list<string> $scopes */
-    public function signIn(AccountToken $token, array $scopes): self
-    {
-        return new self($this->id, $this->clientId, $this->userId, $this->createdAt, $this->expiresAt, $token->accountId, $token->id, $scopes);
-    }
-
-    public function signOut(): self
-    {
-        return new self($this->id, $this->clientId, $this->userId, $this->createdAt, $this->expiresAt, $this->accountId);
+        return $this->endedAt !== null || $now >= $this->expiresAt;
     }
 }
