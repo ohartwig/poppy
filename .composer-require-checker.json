@@ -3,6 +3,7 @@
     "Doctrine\\DBAL\\Connection",
     "Doctrine\\DBAL\\Exception\\UniqueConstraintViolationException",
     "Doctrine\\DBAL\\Schema\\Schema",
+    "Doctrine\\DBAL\\Schema\\Table",
     "Doctrine\\DBAL\\Types\\Types",
     "Symfony\\Component\\RateLimiter\\RateLimiterFactory"
   ],
