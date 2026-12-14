@@ -2,6 +2,14 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [2.0.2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.1...v2.0.2) (2026-12-14)
+
+### :repeat: Chores
+
+* **deps:** update dependency infection/infection to ^0.35.16 ([626b372](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/626b3720de6993fcdd4cb3e90b8e7ea6be02cbe1))
+* **deps:** update lefthook hook images ([f5a4778](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/f5a4778be280a2ab94c3f6f857a2c39696383ec6))
+* **deps:** update dependency registry.ole-hartwig.eu/devops/images/franken-php/ci to v3.4.77-8.5 ([b14532f](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/b14532fa9450a6e9bace869183676df2cb1c3048))
+
 ## [2.0.1](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.0...v2.0.1) (2026-12-08)
 
 ### :repeat: Chores
