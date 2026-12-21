@@ -2,6 +2,21 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [2.0.3](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.2...v2.0.3) (2026-12-21)
+
+### :bug: Fixes
+
+* **deps:** update dependency phpseclib/phpseclib to ^3.0.60 [security] ([d43c49e](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/d43c49e3f51af6f90c18b7eceaed91a2cfcbd695))
+
+### :repeat: Continuous Integrations
+
+* GitHub token for the mirror from OpenBao ([b6e09b2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/b6e09b29b16cca6007b8719e916d6221783b8b82))
+
+### :repeat: Chores
+
+* **deps:** update lefthook hook images ([c73a305](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/c73a3055517defd6804502b67acc8c76562c8f63))
+* **deps:** update dependency registry.ole-hartwig.eu/devops/images/franken-php/ci to v3.4.143-8.5 ([bba13bc](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/bba13bcc8bab27d093140dd58f11a08faf6e436b))
+
 ## [2.0.2](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.1...v2.0.2) (2026-12-14)
 
 ### :repeat: Chores
