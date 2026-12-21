@@ -28,7 +28,7 @@
         "ext-mbstring": "*",
         "ext-openssl": "*",
         "ext-sodium": "*",
-        "phpseclib/phpseclib": "^3.0.59",
+        "phpseclib/phpseclib": "^3.0.60",
         "psr/clock": "^1.0",
         "psr/http-client": "^1.0.3",
         "psr/http-factory": "^1.1.0",
