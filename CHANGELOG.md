@@ -2,6 +2,12 @@
 
 All notable changes are recorded here by the release tooling.
 
+## [2.0.4](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.3...v2.0.4) (2026-12-23)
+
+### :repeat: Chores
+
+* **deps:** update dependency phpstan/phpstan to ^2.4.1 ([022523b](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/commit/022523bb423e48e1a495b82f19a24388d879ddb7))
+
 ## [2.0.3](https://git.ole-hartwig.eu/ai-ready-platform/platform/poppy/compare/v2.0.2...v2.0.3) (2026-12-21)
 
 ### :bug: Fixes
